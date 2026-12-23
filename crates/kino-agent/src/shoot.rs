@@ -3,9 +3,10 @@
 //! films one clip from a finished list of actions (shoot_take.rs).
 //!
 //! The person allows each address once per video, and each press of a button that sends, deletes,
-//! pays or publishes (shoot_actions.rs). There is one shoot at a time. It ends at wrap, when its
+//! pays or publishes (shoot_press.rs). There is one shoot at a time. It ends at wrap, when its
 //! agent is silent for ten minutes, or when a call is dropped.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -24,6 +25,7 @@ use crate::record_ask::person_says;
 use crate::shoot_actions::{
     Call, End, Page, origin_of, page_words, read_actions, refusal, site_of,
 };
+use crate::shoot_store;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 const MOST_CLIPS: usize = 12;
@@ -88,7 +90,7 @@ pub(crate) struct Shoot {
     project: String,
     /// The addresses the person allowed. The page cannot leave them.
     origins: Vec<String>,
-    /// The page's cookies and saved data, deleted when the shoot ends.
+    /// The page's cookies and saved data, deleted when the shoot ends (shoot_store.rs).
     store: String,
     pub(crate) page: Page,
     pub(crate) clips: Vec<Clip>,
@@ -134,7 +136,7 @@ pub(crate) async fn step(
     if caller.approved.is_some() {
         return Ok(ToolResponse::ok(
             json!({ "status": "allowed" }),
-            "nothing is filmed or pressed yet. Send the same step again.",
+            "nothing was opened, filmed or pressed by this answer. Go on the way the answer that asked said.",
         ));
     }
     let project = project.ok_or_else(|| {
@@ -241,13 +243,19 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
     let url = read_address(options)?;
     let origin = url.origin().ascii_serialization();
     let names = read_clips(options, open.is_none())?;
-    let side = |key: &str, usual: f64| match &options[key] {
+    // The same limits as kino-browser's, checked while the page before is still open.
+    let side = |key: &str, usual: f64, least: f64, most: f64| match &options[key] {
         Value::Null => Ok(usual),
-        value => value
-            .as_f64()
-            .ok_or_else(|| wrong(format!("{key} is a number of points."))),
+        value => (value.as_f64().filter(|side| (least..=most).contains(side))).ok_or_else(|| {
+            wrong(format!(
+                "{key} is a number of points from {least} to {most}."
+            ))
+        }),
     };
-    let size = (side("width", 1280.0)?, side("height", 800.0)?);
+    let size = (
+        side("width", 1280.0, 320.0, 3840.0)?,
+        side("height", 800.0, 240.0, 2400.0)?,
+    );
     if is_kino(&call.svc, &url).await {
         return Err(wrong(
             "That address is kino itself, and a page there could press Allow. Film another address.",
@@ -276,6 +284,8 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         return Ok(answer);
     }
 
+    let setup = call.svc.shoots().setup.lock().expect("shoot setup").clone();
+    let browser = Arc::new(BrowserHelper::new(browser_binary(&call.svc, setup.helper)?));
     let before = open.take();
     let first = before.is_none();
     let (id, mut origins, store, mut clips) = match before {
@@ -294,14 +304,15 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
     for name in names {
         find_clip(&mut clips, &name);
     }
-    let setup = call.svc.shoots().setup.lock().expect("shoot setup").clone();
-    let browser = Arc::new(BrowserHelper::new(browser_binary(&call.svc, setup.helper)?));
     let page = Page {
         browser: browser.clone(),
         window: 0,
         size,
         url: url.to_string(),
+        shoot: id.clone(),
         items: Vec::new(),
+        trail: String::new(),
+        known: HashMap::new(),
         hand: (size.0 / 2.0, size.1 * 0.6),
         notes: Vec::new(),
     };
@@ -315,6 +326,7 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         hold: setup.hold,
         last_used: Instant::now(),
     };
+    shoot_store::remember(&call.svc, &store)?;
     let request = BrowserOpen {
         store,
         url: url.into(),
@@ -322,17 +334,15 @@ async fn begin(call: &Call, options: &Value, open: &mut Open) -> Result<ToolResp
         width: size.0,
         height: size.1,
     };
-    let answer = match browser.open(&request, None).await {
+    let answer = match browser.open(&request).await {
         Ok(answer) => answer,
         Err(error) => {
             // Nothing is on the page, so nothing stays open for it.
-            let kept = shoot.close(&call.svc).await;
-            let lost = if kept.is_empty() {
-                ""
-            } else {
-                " The clips filmed before are kept."
-            };
-            return Err(wrong(format!("{}{lost}", refusal(&error))));
+            let ended = shoot.wrap(&call.svc).await.text;
+            return Err(wrong(format!(
+                "{}. The shoot ended with it: start again with step shoot. {ended}",
+                refusal(&error)
+            )));
         }
     };
     let shoot = open.insert(shoot);
@@ -496,7 +506,7 @@ impl Shoot {
         let seen = page
             .look(&picture)
             .await
-            .map_err(|error| wrong(refusal(&error)))?;
+            .map_err(|error| wrong(format!("{}.", refusal(&error))))?;
         let mut text = vec![said];
         text.append(&mut page.notes);
         text.push(seen);
@@ -518,8 +528,18 @@ impl Shoot {
     /// do {actions}: the same actions as a take, with the camera off.
     async fn explore(&mut self, call: &Call, options: &Value) -> Result<ToolResponse, AgentError> {
         let actions = read_actions(options, false)?;
-        if let Some(answer) = self.page.may_press(call, &actions).await? {
-            return Ok(answer);
+        match self.page.may_press(call, &actions).await {
+            Ok(()) => {}
+            Err(End::Asks(mut answer)) => {
+                if waits(&answer) {
+                    answer
+                        .text
+                        .push_str(" Nothing was done yet: when they allow it, send this do again.");
+                }
+                return Ok(*answer);
+            }
+            Err(End::Failed(why)) => return Err(wrong(format!("{why}."))),
+            Err(_) => return Err(wrong("The page is busy. Send this again.")),
         }
         let (done, end) = tokio::select! {
             played = self.page.play(call, &actions, None) => played,
@@ -532,14 +552,16 @@ impl Shoot {
         };
         let said = match end {
             None => format!("All {done} actions are done."),
-            Some(End::Person | End::FilmOver) => {
-                format!(
-                    "The person said something, so kino stopped here: {count}. Read their words first."
-                )
-            }
+            Some(End::Person(pause)) => format!("kino stopped here: {}. {count}.", pause.why()),
+            Some(End::FilmOver) => format!("kino stopped here. {count}."),
             Some(End::Dropped) => return Err(wrong("The call was dropped.")),
             Some(End::Asks(mut answer)) => {
                 answer.text = format!("{count}.\n{}", answer.text);
+                if let Some(next) = actions.get(done).filter(|_| waits(&answer)) {
+                    answer.text.push_str(&format!(
+                        " When they allow it, send only what is left, from {next} on: the actions before it are done."
+                    ));
+                }
                 return Ok(*answer);
             }
             Some(End::Failed(why)) if done == 0 => return Err(wrong(failed(&why))),
@@ -548,27 +570,25 @@ impl Shoot {
         self.look(call, said).await
     }
 
-    /// Closes the page, forgets its cookies, and deletes the older takes nothing uses. Answers
-    /// the names of the clips that were filmed.
-    async fn close(self, svc: &AgentService) -> Vec<String> {
+    /// Closes the page, forgets its cookies, and deletes the older takes nothing uses.
+    async fn close(self, svc: &AgentService) {
         let browser = &self.page.browser;
         browser.close().await;
         // A page's store can only go once the page is closed. This starts the helper once more.
-        let _ = browser.remove_store(&self.store).await;
+        shoot_store::remove_all(svc, browser).await;
         browser.close().await;
         let _ = std::fs::remove_file(self.picture(svc));
-        let filmed = |clip: &Clip| match &clip.state {
-            ClipState::Filmed { media_id, .. } => Some(media_id.clone()),
-            ClipState::Planned => None,
-        };
-        let kept: Vec<String> = self.clips.iter().filter_map(filmed).collect();
+        let kept: Vec<String> = (self.clips.iter())
+            .filter_map(|clip| match &clip.state {
+                ClipState::Filmed { media_id, .. } => Some(media_id.clone()),
+                ClipState::Planned => None,
+            })
+            .collect();
         let older = self.clips.iter().flat_map(|clip| clip.older.clone());
         let older: Vec<String> = older.filter(|id| !kept.contains(id)).collect();
         if let Ok(unused) = unused(svc, &self.project, older).await {
             let _ = svc.media().drop_made_media(&unused);
         }
-        let named = self.clips.iter().filter(|clip| filmed(clip).is_some());
-        named.map(|clip| clip.name.clone()).collect()
     }
 
     /// wrap: closes the page and lists the clips.
@@ -589,6 +609,11 @@ impl Shoot {
         let text = format!("The page is closed. Clips:\n{}", lines.join("\n"));
         ToolResponse::ok(json!({ "clips": clips }), text)
     }
+}
+
+/// Whether this answer is a question the person still has to answer, and no refusal.
+pub(crate) fn waits(answer: &ToolResponse) -> bool {
+    answer.data["status"] == "awaiting_approval"
 }
 
 /// Of these media files, the ones no video, saved piece or older revision of this video needs.

@@ -7,13 +7,13 @@
 //
 // Lines in: {"id":1,"method":"open","params":{...}}. Lines out: {"id":1,"result":{...}} or
 // {"id":1,"error":{"message":"..."}}, and at any time {"event":"ready"|"crashed"|"signInClosed"}.
-// Positions are page points: from the top left of the page's window, at zoom 1. A click with a
-// name presses only that thing, wherever it has moved by then; x and y then only say which one.
+// Positions are page points: from the top left of the page's window, at zoom 1. A click presses
+// only the thing that look or find gave that number and name, wherever it has moved by then.
 //
 //   open {store, url, allow?, width?, height?}   goto {url}   back   reload   close
 //   allow {origins}   removeStore {store}   signIn {on}
-//   look {path, maxWidth?}   find {name, kind?}
-//   move {x, y, ms?}   click {x, y, name?, kind?, clicks?}   type {text, msPerKey?}   key {key, mods?}
+//   look {path, maxWidth?}   find {name, kind?}|{n}   presses {key, mods?}
+//   move {x, y, ms?}   click {n, name, words?}   type {text, msPerKey?}   key {key, mods?, presses?}
 //   scroll {dy, ms?, x?, y?}   select {n|name, value}   wait {ms}|{text, limit?}|{quiet, limit?}
 
 import AppKit
@@ -145,6 +145,11 @@ let PAGE_SCRIPT = #"""
     }
     return '';
   };
+  // The words that can be seen on it, when they are not its name.
+  const wordsOf = e => {
+    const kind = kindOf(e), text = clean(e.tagName === 'INPUT' ? kind === 'button' && e.value : !['field', 'select'].includes(kind) && e.innerText);
+    return text === nameOf(e) ? '' : text;
+  };
 
   const deepest = (doc, x, y) => {
     let hit = doc.elementFromPoint(x, y);
@@ -211,7 +216,7 @@ let PAGE_SCRIPT = #"""
   let numbered = [];
   const item = ({ e, kind }, box) => {
     let n = numbered.indexOf(e) + 1 || numbered.push(e);
-    return { n, kind: kind || kindOf(e), name: nameOf(e), box };
+    return { n, kind: kind || kindOf(e), name: nameOf(e), ...(wordsOf(e) && { words: wordsOf(e) }), box };
   };
   const show = list => {
     const items = [], hidden = { hidden: 0, offscreen: 0, covered: 0 };
@@ -232,12 +237,23 @@ let PAGE_SCRIPT = #"""
   // finds plain words, such as a heading to scroll to or a menu that opens on hover.
   const matches = (name, kind) => {
     const want = clean(name).toLowerCase(), found = kind === 'text' ? survey(hasWords).found.map(one => ({ ...one, kind })) : survey().found.filter(({ e }) => !kind || kindOf(e) === kind);
-    const list = found.map(one => ({ ...one, name: nameOf(one.e).toLowerCase() }));
+    const list = found.map(one => ({ ...one, names: [nameOf(one.e), wordsOf(one.e)].map(text => text.toLowerCase()) }));
     if (!want) throw new Error('Give the name of what to find.');
-    return [n => n === want, n => n.startsWith(want), n => n.includes(want)].map(test => list.filter(one => test(one.name))).find(l => l.length) || [];
+    return [n => n === want, n => n.startsWith(want), n => n.includes(want)].map(test => list.filter(one => one.names.some(test))).find(l => l.length) || [];
   };
-  kino.find = async (name, kind) => {
-    let list = matches(name, kind), got = show(list);
+  const framesOf = e => {
+    const frames = [];
+    for (let frame = e.ownerDocument.defaultView?.frameElement; frame; frame = frame.ownerDocument.defaultView?.frameElement) frames.unshift(frame);
+    return frames;
+  };
+  const byNumber = n => {
+    const e = numbered[n - 1];
+    if (!e?.isConnected) throw new Error(`Nothing on the page has number ${n} now. Look again.`);
+    return e;
+  };
+  kino.find = async (name, kind, n) => {
+    const wanted = () => n ? [byNumber(n)].map(e => ({ e, frames: framesOf(e) })) : matches(name, kind);
+    let list = wanted(), got = show(list);
     if (list.length && !got.items.length) {
       const first = list.find(({ e, frames }) => spot(e, frames).why !== 'hidden')?.e || list[0].e;
       const target = visible(first) ? first : [...(first.labels || [])].find(visible) || first;
@@ -245,19 +261,29 @@ let PAGE_SCRIPT = #"""
       // Wait until it rests.
       const place = () => { const r = target.getBoundingClientRect(); return r.x + ',' + r.y };
       for (let last = '', calm = 0, tries = 0; calm < 3 && tries < 50; tries++) { await sleep(50); calm = place() === last ? calm + 1 : 0; last = place(); }
-      got = show(matches(name, kind));
+      got = show(wanted());
     }
     return got;
   };
+  // Where a press reaches the thing that was chosen: the one with that number, still called the
+  // same, or when the page made it anew, one with exactly that name and those words.
+  kino.exact = async (n, name, words) => {
+    const same = e => nameOf(e) === name && wordsOf(e) === words, e = numbered[n - 1];
+    if (e?.isConnected && !same(e)) throw new Error(`"${name}" has another name now ("${nameOf(e)}"), so it was not pressed. Look again.`);
+    const anew = e?.isConnected || !name ? null : survey().found.find(one => same(one.e) && !spot(one.e, one.frames).why);
+    const got = await kino.find(null, null, anew ? item(anew).n : n);
+    if (!got.items.length) throw new Error(`"${name}" cannot be pressed now: something covers it or it is hidden.`);
+    return got.items[0].box;
+  };
 
   kino.choose = (n, name, value) => {
-    const e = n ? numbered[n - 1] : matches(name).map(one => one.e).find(e => /^(SELECT|INPUT)$/.test(e.tagName));
-    if (!e || !e.isConnected) throw new Error(n ? `Nothing on the page has number ${n} now. Look again.` : 'No menu on the page has that name.');
+    const e = n ? byNumber(n) : matches(name).map(one => one.e).find(e => /^(SELECT|INPUT)$/.test(e.tagName));
+    if (!e) throw new Error('No menu on the page has that name.');
     if (e.matches(':disabled')) throw new Error('That menu is switched off.');
     if (e.tagName === 'SELECT') {
       const want = clean(value).toLowerCase(), open = [...e.options].filter(o => !o.disabled);
       const option = open.find(o => clean(o.label).toLowerCase() === want) || open.find(o => o.value.toLowerCase() === want);
-      if (!option) throw new Error('That menu has no such choice. It has: ' + open.slice(0, 20).map(o => clean(o.label)).join(', '));
+      if (!option) throw new Error('That menu has no such choice. Its choices, in the page\'s own words: ' + open.slice(0, 20).map(o => `"${clean(o.label)}"`).join(', '));
       e.value = option.value;
       option.selected = true;
     } else if (picks(e) || e.type === 'range') {
@@ -276,10 +302,45 @@ let PAGE_SCRIPT = #"""
     // A press on a menu's label only marks the menu.
     return !!e && !(e.tagName === 'SELECT' && (!inside(e, hit) || e.multiple || e.size > 1));
   };
-  kino.typing = () => {
+
+  // What has the keyboard now. A frame of another site keeps that to itself.
+  const focused = () => {
     let e = document.activeElement;
     for (let next = e; next;) { e = next; next = e.shadowRoot?.activeElement || e.contentDocument?.activeElement; }
-    return !!e && (e.isContentEditable || /^(IFRAME|TEXTAREA)$/.test(e.tagName) || e.tagName === 'INPUT' && ['field', 'password'].includes(kindOf(e)));
+    if (e && /^I?FRAME$/.test(e.tagName) && !e.contentDocument) throw new Error('The keyboard is in a part of the page that comes from another address, and kino cannot see what a key does there. Click something else first.');
+    return e;
+  };
+  const isField = e => e.isContentEditable || e.tagName === 'TEXTAREA' || e.tagName === 'INPUT' && ['field', 'password'].includes(kindOf(e));
+  const manyLines = e => e.isContentEditable || e.tagName === 'TEXTAREA';
+  // 'line' or 'lines' when a text field has the keyboard.
+  kino.typing = () => { const e = focused(); return e && isField(e) ? manyLines(e) ? 'lines' : 'line' : ''; };
+
+  const BUTTON = 'button,[role=button],input[type=submit],input[type=image],input[type=button]';
+  const sends = e => e.matches('input[type=submit],input[type=image]') || e.tagName === 'BUTTON' && e.type === 'submit';
+  // What Enter or Space would press now: the thing in focus, the choice marked in an open list, or
+  // the button that sends the form. In a field without one the page decides, so the buttons near
+  // it count.
+  const pressed = (key, mods) => {
+    const e = focused(), enter = key === 'enter';
+    if (!e || !enter && key !== 'space' || /^(HTML|BODY|SELECT)$/.test(e.tagName)) return [];
+    const mark = enter && e.getRootNode().getElementById?.(e.getAttribute('aria-activedescendant') || '');
+    if (mark) return [{ e: mark }];
+    const ticks = e.tagName === 'INPUT' && ['checkbox', 'radio'].includes(e.type);
+    if (!isField(e) && !(enter && ticks) && !(e.tagName === 'INPUT' && picks(e))) return [{ e }];
+    if (!enter || manyLines(e) && mods.includes('shift')) return [];
+    const form = e.form || e.closest('form');
+    const main = form && [...form.getRootNode().querySelectorAll(BUTTON)].find(one => one.form === form && sends(one));
+    if (main) return [{ e: main }];
+    for (let place = form || up(e), left = 6; place && left; place = up(place), left--) {
+      const near = [...(place.querySelectorAll?.(BUTTON) || [])].filter(visible);
+      if (near.length) return near.slice(0, 20).map(e => ({ e, near: true }));
+    }
+    return [];
+  };
+  kino.presses = (key, mods) => pressed(key, mods).map(({ e, near }) => ({ name: nameOf(e), words: wordsOf(e) || null, near: !!near }));
+  kino.stillPresses = (key, mods, before) => {
+    const list = all => JSON.stringify(all.map(one => [one.name, one.words || '', !!one.near]));
+    return list(kino.presses(key, mods)) === list(before);
   };
 
   const words = root => (root.body ? [root.body] : [...root.children]).map(e => e.innerText || '').join(' ') + [...root.querySelectorAll('*')].map(e => {
@@ -421,7 +482,8 @@ final class Browser: NSObject {
     guard let origin = Origin(web.url), allowed.contains(origin) else { throw Refusal("The page now open is outside the allowed addresses. Use goto.") }
     switch method {
     case "look": return try await look(params)
-    case "find": return try await find(params.needed(params.text("name"), "name"), params.text("kind"))
+    case "find": return try await find(params)
+    case "presses": return ["items": try await script("return kino.presses(key, mods)", ["key": keyName(params), "mods": mods(params)]) ?? []]
     case "move": try await move(to: point(params), over: params.number("ms", 0...10_000))
     case "click": try await click(params)
     case "type": try await type(params)
@@ -635,8 +697,10 @@ final class Browser: NSObject {
     }
   }
 
-  func find(_ name: String, _ kind: String?) async throws -> [String: Any] {
-    try await script("return await kino.find(name, kind)", ["name": name, "kind": kind ?? NSNull()]) as? [String: Any] ?? [:]
+  func find(_ params: Params) async throws -> [String: Any] {
+    let n = try params.number("n", 1...10_000)
+    let name = n == nil ? try params.needed(params.text("name"), "n or name") : nil
+    return try await script("return await kino.find(name, kind, n)", ["name": name ?? NSNull(), "kind": params.text("kind") ?? NSNull(), "n": n ?? NSNull()]) as? [String: Any] ?? [:]
   }
 
   func look(_ params: Params) async throws -> [String: Any] {
@@ -719,32 +783,26 @@ final class Browser: NSObject {
   }
 
   func click(_ params: Params) async throws {
-    let web = try page(), clicks = Int(try params.number("clicks", 1...3) ?? 1)
-    if let name = params.text("name") { try await aim(at: name, params) } else {
-      let target = try point(params)
-      if hand != target { try await move(to: target) }
-    }
+    let web = try page()
+    try await aim(at: params)
     if try await script("return kino.opens(x, y)", ["x": hand.x, "y": hand.y]) as? Bool == true { throw Refusal("A press there opens a menu or a calendar. Use select with its name and a value.") }
     await pause(0.03)
-    for count in 1...clicks {
-      // A press sent through the window would lift it over every other window. Straight to the
-      // page, it does not.
-      if let down = mouse(.leftMouseDown, web, clicks: count) { note("down", ["button": "left", "clicks": count]); web.mouseDown(with: down) }
-      await pause(0.06)
-      if let up = mouse(.leftMouseUp, web, clicks: count) { note("up", ["button": "left"]); web.mouseUp(with: up) }
-      await pause(count < clicks ? 0.06 : 0.12)
-    }
+    // A press sent through the window would lift it over every other window. Straight to the page,
+    // it does not.
+    if let down = mouse(.leftMouseDown, web, clicks: 1) { note("down", ["button": "left", "clicks": 1]); web.mouseDown(with: down) }
+    await pause(0.06)
+    if let up = mouse(.leftMouseUp, web, clicks: 1) { note("up", ["button": "left"]); web.mouseUp(with: up) }
+    await pause(0.12)
   }
 
-  /// Moves the hand onto the named thing. A menu that opens on the way can push things aside, so
-  /// it looks again before the press: the press must land on the thing that was asked for.
-  func aim(at name: String, _ params: Params) async throws {
-    let near = params.values["x"] == nil ? nil : try point(params)
+  /// Moves the hand onto the thing that was chosen. A menu that opens on the way can push things
+  /// aside, so it looks again before the press.
+  func aim(at params: Params) async throws {
+    let name = try params.needed(params.text("name"), "name")
+    let thing: [String: Any] = ["n": try params.needed(params.number("n", 1...10_000), "n"), "name": name, "words": params.text("words") ?? ""]
     for _ in 0..<4 {
-      let found = try await find(name, params.text("kind"))["items"] as? [[String: Any]] ?? []
-      let middles = found.compactMap { $0["box"] as? [Double] }.map { CGPoint(x: $0[0] + $0[2] / 2, y: $0[1] + $0[3] / 2) }
-      let from = near ?? hand
-      guard let target = near == nil ? middles.first : middles.min(by: { hypot($0.x - from.x, $0.y - from.y) < hypot($1.x - from.x, $1.y - from.y) }) else { throw Refusal("Nothing named \"\(cut(name, 80))\" can be clicked on the page now.") }
+      guard let box = try await script("return await kino.exact(n, name, words)", thing) as? [Double], box.count == 4 else { throw Refusal("\"\(cut(name, 80))\" is not on the page now.") }
+      let target = CGPoint(x: box[0] + box[2] / 2, y: box[1] + box[3] / 2)
       if hypot(target.x - hand.x, target.y - hand.y) < 2 { return }
       try await move(to: target)
       await pause(0.03)
@@ -762,10 +820,16 @@ final class Browser: NSObject {
   func type(_ params: Params) async throws {
     let web = try page(), text = try params.needed(params.text("text"), "text"), gap = (try params.number("msPerKey", 0...2000) ?? 60) / 1000
     guard text.count <= 5000 else { throw Refusal("text is longer than 5000 characters.") }
-    guard try await script("return kino.typing()") as? Bool == true else { throw Refusal("Nothing on the page is ready for typing. Click a field first.") }
+    guard !text.contains("\t") else { throw Refusal("Typing never leaves the field. Send the key tab instead.") }
     for character in text {
-      if character.isNewline || character == "\t" {
-        try await key(Params(values: ["key": character == "\t" ? "tab" : "enter"]))
+      // Looked at before every character, because the page can move the keyboard elsewhere.
+      let field = try await script("return kino.typing()") as? String ?? ""
+      if field.isEmpty { throw Refusal("Nothing on the page is ready for typing. Click a field first.") }
+      if field == "line", text.contains(where: \.isNewline) { throw Refusal("That field takes one line. Type it without a line break, and send the key enter to finish it.") }
+      if character.isNewline {
+        // A new line, not the Enter that sends in many chats.
+        note("key", ["key": "enter", "mods": ["shift"]])
+        await press(web, "\r", 36, .shift, hold: 0.03)
       } else if let key = KEY_CODES[character] {
         note("key", ["key": kind(of: character)])
         await press(web, String(character), key.code, key.shift ? .shift : [], hold: min(gap / 2, 0.04))
@@ -779,8 +843,17 @@ final class Browser: NSObject {
     await pause(0.05)
   }
 
+  /// `enter` however it was written, and " " as `space`.
+  func keyName(_ params: Params) throws -> String {
+    let name = try params.needed(params.text("key"), "key")
+    return name == " " ? "space" : NAMED_KEYS[name.lowercased()] == nil ? name : name.lowercased()
+  }
+  func mods(_ params: Params) -> [String] { params.values["mods"] as? [String] ?? [] }
+
   func key(_ params: Params) async throws {
-    let web = try page(), name = try params.needed(params.text("key"), "key"), mods = params.values["mods"] as? [String] ?? []
+    let web = try page(), name = try keyName(params), mods = mods(params)
+    let same = try await script("return kino.stillPresses(key, mods, before)", ["key": name, "mods": mods, "before": params.values["presses"] as? [[String: Any]] ?? []]) as? Bool
+    guard same == true else { throw Refusal("The page changed, and \(name) would press something else now, so it was not pressed. Look again.") }
     var flags: NSEvent.ModifierFlags = []
     for mod in mods {
       guard let flag = MODIFIERS[mod] else { throw Refusal("mods can hold cmd, ctrl, alt and shift.") }
@@ -788,7 +861,7 @@ final class Browser: NSObject {
     }
     let shortcut = !flags.isDisjoint(with: [.command, .control])
     var fields: [String: Any] = mods.isEmpty ? [:] : ["mods": mods]
-    if let key = NAMED_KEYS[name.lowercased()], let scalar = UnicodeScalar(key.character) {
+    if let key = NAMED_KEYS[name], let scalar = UnicodeScalar(key.character) {
       fields["key"] = key.kind
       note("key", fields)
       if key.character >= 0xF700 { flags.formUnion([.function, .numericPad]) }

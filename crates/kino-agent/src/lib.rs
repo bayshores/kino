@@ -173,6 +173,8 @@ pub mod setup;
 mod shoot;
 mod shoot_actions;
 mod shoot_op;
+mod shoot_press;
+mod shoot_store;
 mod shoot_take;
 mod shot_fix_ops;
 mod skeleton;
@@ -4921,7 +4923,8 @@ mod tests {
     }
 
     /// A stand-in kino-recorder: two apps and one display to film, and `on_start` (shell lines,
-    /// with the recording's `$folder`) runs at each start. Every start is kept in starts.log, and the
+    /// with the recording's `$folder`) runs at each start. A test can write recorder-hook.sh, which sees each `$line` first
+    /// and answers it itself with `continue`. Every start is kept in starts.log, and the
     /// pointer and marks it is told in the recording's events.
     pub(crate) fn stand_in_recorder(dir: &std::path::Path, on_start: &str) -> std::path::PathBuf {
         let notes = r#"{\"id\":7,\"app\":\"Notes\",\"bundleId\":\"com.apple.Notes\",\"width\":800,\"height\":600}"#;
@@ -4937,6 +4940,7 @@ mod tests {
 echo '{{"event":"ready"}}'
 while IFS= read -r line; do
   id=$(echo "$line" | sed 's/^{{"id":\([0-9]*\).*/\1/')
+  if [ -f '{hook}' ]; then . '{hook}'; fi
   case "$line" in
     *'"method":"permissions"'*) echo "{{\"id\":$id,\"result\":{{\"screen\":true,\"accessibility\":true,\"inputMonitoring\":true}}}}" ;;
     *'"method":"windows"'*'"app":"Notes"'*) echo "{{\"id\":$id,\"result\":{{\"windows\":[{palette},{notes}]}}}}" ;;
@@ -4964,6 +4968,7 @@ done
 "#,
                 starts = dir.join("starts.log").display(),
                 watches = dir.join("watches.jsonl").display(),
+                hook = dir.join("recorder-hook.sh").display(),
             ),
         )
         .expect("helper");
@@ -4985,6 +4990,14 @@ done
             async move { recorder.step(svc, &options, None, true).await }
         };
         step(start.clone()).await.expect("start");
+        // A plain no leaves the recording running.
+        let hook = ws.dir.join("recorder-hook.sh");
+        let no = r#"case "$line" in *'"method":"mark"'*)
+            echo "{\"id\":$id,\"error\":{\"message\":\"It is paused.\"}}"; continue ;; esac"#;
+        std::fs::write(&hook, no).expect("hook");
+        let mark = json!({ "step": "mark", "label": "open Export" });
+        assert!(step(mark).await.is_err());
+        assert!(recorder.snapshot().active);
         // The stand-in quits at pause.
         assert!(step(json!({ "step": "pause" })).await.is_err());
         assert!(!recorder.snapshot().active);

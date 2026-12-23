@@ -3,12 +3,13 @@
 
 use serde_json::{Value, json};
 
-use crate::shoot::{Clip, ClipState, Shoot, find_clip};
-use crate::shoot_actions::{Action, Call, End, Page, Target, page_words, read_actions};
+use crate::shoot::{Clip, ClipState, Shoot, find_clip, waits};
+use crate::shoot_actions::{Action, Call, End, Page, Target, page_words, read_actions, rolls};
 use crate::types::{AgentError, ToolResponse};
 
 /// A clip that runs longer ends by itself.
 const MOST_SECONDS: u32 = 180;
+const AGAIN: &str = " When they allow it, send this take again. Begin it with goto, so that it starts on a fresh page.";
 
 fn wrong(message: String) -> AgentError {
     AgentError::InvalidInput(message)
@@ -27,9 +28,6 @@ impl Shoot {
             ));
         }
         let actions = read_actions(options, true)?;
-        if let Some(answer) = self.page.may_press(call, &actions).await? {
-            return Ok(answer);
-        }
         // The film starts on the page it is about, not on the way there.
         let gotos = actions
             .iter()
@@ -40,18 +38,26 @@ impl Shoot {
             return Err(wrong("A take needs something to film after goto.".into()));
         }
         let ready = tokio::select! {
-            ready = prepare(&mut self.page, call, before, &filmed[0]) => ready,
+            ready = prepare(&mut self.page, call, before, filmed) => ready,
             _ = call.dropped.cancelled() => Err(End::Dropped),
         };
         if let Err(end) = ready {
-            let why = why_not(end)?;
-            return match why {
-                Early::Person => Ok(ToolResponse::ok(
-                    json!({ "clip": name, "filmed": false }),
-                    "The person said something, so the take did not start. Read their words first.",
-                )),
-                Early::Asks(answer) => Ok(answer),
+            let why = match end {
+                End::Asks(mut answer) => {
+                    if waits(&answer) {
+                        answer.text.push_str(AGAIN);
+                    }
+                    return Ok(*answer);
+                }
+                End::Person(pause) => {
+                    let text = format!("The take did not start: {}.", pause.why());
+                    let data = json!({ "clip": name, "filmed": false });
+                    return Ok(ToolResponse::ok(data, text));
+                }
+                End::Failed(why) => why,
+                End::FilmOver | End::Dropped => "the call was dropped".into(),
             };
+            return Err(wrong(format!("Nothing was filmed: {why}.")));
         }
 
         let recorder = call.svc.recorder();
@@ -65,9 +71,11 @@ impl Shoot {
             _ = call.dropped.cancelled() => (0, Some(End::Dropped)),
         };
         // The part filmed until the person spoke is kept. Anything else that went wrong is not.
-        let part = matches!(end, Some(End::Person | End::FilmOver));
+        let part = matches!(end, Some(End::Person(_) | End::FilmOver));
         let saved = match &end {
-            None | Some(End::Person | End::FilmOver) => Some(recorder.end_film(svc, &film).await),
+            None | Some(End::Person(_) | End::FilmOver) => {
+                Some(recorder.end_film(svc, &film).await)
+            }
             Some(End::Failed(_) | End::Asks(_) | End::Dropped) => None,
         };
         if !matches!(saved, Some(Ok(_))) {
@@ -75,13 +83,16 @@ impl Shoot {
         }
         *svc.shoots().filming.lock().expect("filming") = None;
         let count = format!("{done} of {} actions", filmed.len());
-        let (mut data, told) = match (saved, end) {
-            (Some(saved), _) => saved?,
+        let ((mut data, told), end) = match (saved, end) {
+            (Some(saved), end) => (saved?, end),
             (None, Some(End::Asks(mut answer))) => {
                 answer.text = format!(
                     "The take stopped after {count}, and its clip is gone.\n{}",
                     answer.text
                 );
+                if waits(&answer) {
+                    answer.text.push_str(AGAIN);
+                }
                 return Ok(*answer);
             }
             (None, end) => {
@@ -104,8 +115,12 @@ impl Shoot {
         let clip = find_clip(&mut self.clips, &name);
         let mut text = if part {
             clip.older.push(media_id);
+            let why = match end {
+                Some(End::Person(pause)) => pause.why().to_string(),
+                _ => why_over(&data),
+            };
             format!(
-                "The take stopped after {count}: the person said something or stopped the recording. Read their words first. This part was filmed, and wrap deletes it unless a video uses it."
+                "The take stopped after {count}: {why}. This part was filmed, and wrap deletes it unless a video uses it."
             )
         } else {
             keep(clip, media_id, seconds)
@@ -116,6 +131,14 @@ impl Shoot {
         for note in self.page.notes.drain(..) {
             text.push_str(&format!("\n{note}"));
         }
+        let planned = |clip: &&Clip| matches!(clip.state, ClipState::Planned);
+        let left: Vec<&str> = (self.clips.iter().filter(planned))
+            .map(|clip| clip.name.as_str())
+            .collect();
+        text.push_str(&match left.is_empty() {
+            true => "\nAll clips are filmed: wrap when you have the takes you want.".to_string(),
+            false => format!("\nStill to film: {}. Then wrap.", left.join("; ")),
+        });
         Ok(ToolResponse::ok(data, text))
     }
 }
@@ -137,26 +160,25 @@ fn keep(clip: &mut Clip, media_id: String, seconds: f64) -> String {
     }
 }
 
-enum Early {
-    Person,
-    Asks(ToolResponse),
-}
-
-fn why_not(end: End) -> Result<Early, AgentError> {
-    match end {
-        End::Person | End::FilmOver => Ok(Early::Person),
-        End::Asks(answer) => Ok(Early::Asks(*answer)),
-        End::Failed(why) => Err(wrong(format!("Nothing was filmed: {why}."))),
-        End::Dropped => Err(wrong("Nothing was filmed: the call was dropped.".into())),
+/// Why a recording ended before its actions, from what it saved.
+fn why_over(data: &Value) -> String {
+    match data["stopped"].as_str() {
+        Some("person") => "the person stopped the recording. Ask them before you film again".into(),
+        Some("maxSeconds") => {
+            format!("one clip is at most {MOST_SECONDS} seconds. Film less in it")
+        }
+        Some("windowClosed") => "the page's window closed".into(),
+        _ => "the recording ended".into(),
     }
 }
 
-/// With the camera off: goes to the page, checks the first thing is there and brings it in view.
+/// With the camera off: goes to the page, checks the first thing is there and brings it in view,
+/// and asks about the risky presses kino can tell.
 async fn prepare(
     page: &mut Page,
     call: &Call,
     before: &[Action],
-    first: &Action,
+    filmed: &[Action],
 ) -> Result<(), End> {
     // This wait changes nothing. It is the check for the person's words when there is no goto.
     let still = [Action::WaitMs(0.0)];
@@ -171,11 +193,11 @@ async fn prepare(
     if let Action::Click {
         on: Target::Name(name),
         ..
-    } = first
+    } = &filmed[0]
     {
         page.find(name).await?;
     }
-    Ok(())
+    page.may_press(call, filmed).await
 }
 
 /// Plays the actions with the camera on, with a still moment at both ends.
@@ -187,24 +209,25 @@ async fn roll(
     hold: std::time::Duration,
 ) -> (usize, Option<End>) {
     tokio::time::sleep(hold).await;
-    let recorder = call.svc.recorder();
-    match recorder.tell_pointer(&call.svc, film, &[]).await {
-        Ok(true) => {}
-        Ok(false) => return (0, Some(End::FilmOver)),
-        Err(error) => return (0, Some(error.into())),
-    }
-    let status = json!({ "step": "status" });
-    match recorder.step(&call.svc, &status, None, false).await {
-        Ok((status, _)) if status["seconds"].as_f64() == Some(0.0) => {
-            let why = "no picture comes from the window. The Mac may be asleep or locked";
-            return (0, Some(End::Failed(why.into())));
-        }
-        Ok(_) => {}
-        Err(error) => return (0, Some(error.into())),
+    if let Err(end) = starts(call, film).await {
+        return (0, Some(end));
     }
     let played = page.play(call, actions, Some(film)).await;
     if played.1.is_none() {
         tokio::time::sleep(hold).await;
     }
     played
+}
+
+/// Whether the recording rolls and gets pictures.
+async fn starts(call: &Call, film: &str) -> Result<(), End> {
+    let recorder = call.svc.recorder();
+    rolls(recorder.tell_pointer(&call.svc, film, &[]).await?)?;
+    match recorder.film_seconds(&call.svc, film).await? {
+        Some(0.0) => Err(End::Failed(
+            "no picture comes from the window. The Mac may be asleep or locked".into(),
+        )),
+        Some(_) => Ok(()),
+        None => Err(End::FilmOver),
+    }
 }

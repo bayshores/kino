@@ -608,6 +608,11 @@ impl RecorderHelper {
         self.session.drain_events().await
     }
 
+    /// Whether the helper still runs: after a call failed, true means it only said no.
+    pub async fn is_running(&self) -> bool {
+        self.session.is_running().await
+    }
+
     /// Terminates the `kino-recorder` child cleanly (or with `SIGKILL` if unresponsive).
     pub async fn close(&self) {
         self.session.close().await;

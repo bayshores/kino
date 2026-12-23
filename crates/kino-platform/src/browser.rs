@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::PlatformError;
-use crate::helpers::{CancellationToken, HelperKind};
+use crate::helpers::HelperKind;
 use crate::serve_session::ServeSession;
 
 /// What to open. `store` (a UUID) keeps the page's sign-ins apart from every other store's.
@@ -30,8 +30,6 @@ pub enum BrowserAction {
     Goto {
         url: String,
     },
-    Back {},
-    Reload {},
     Move {
         x: f64,
         y: f64,
@@ -43,16 +41,17 @@ pub enum BrowserAction {
         #[serde(rename = "msPerKey")]
         ms_per_key: f64,
     },
+    /// `presses` is what [`BrowserHelper::presses`] answered. The key is refused when it would
+    /// press something else by now.
     Key {
         key: String,
         mods: Vec<String>,
+        presses: Vec<BrowserPress>,
     },
-    /// `dy` above 0 goes down the page. With a place, the pointer goes there first.
+    /// `dy` above 0 goes down the page.
     Scroll {
         dy: f64,
         ms: f64,
-        #[serde(flatten)]
-        at: Option<BrowserPoint>,
     },
     /// Sets a menu, date, color or slider without opening it.
     Select {
@@ -62,24 +61,24 @@ pub enum BrowserAction {
     Wait(BrowserWait),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-pub struct BrowserPoint {
-    pub x: f64,
-    pub y: f64,
+/// Presses exactly the thing that [`BrowserHelper::find`] or `find_number` answered, wherever it
+/// has moved by then. It is refused when that thing has another name by now.
+#[derive(Clone, Debug, Serialize)]
+pub struct BrowserClick {
+    pub n: u32,
+    pub name: String,
+    pub words: Option<String>,
 }
 
-/// With a name the press lands on that thing wherever it has moved by then, and the place only
-/// says which one of several. Without a name it needs a place.
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct BrowserClick {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    #[serde(flatten)]
-    pub at: Option<BrowserPoint>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub clicks: Option<u32>,
+/// Something a key would press now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserPress {
+    pub name: String,
+    #[serde(default)]
+    pub words: Option<String>,
+    /// Only near the field in focus: the page decides what the key does there.
+    #[serde(default)]
+    pub near: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -93,7 +92,7 @@ pub enum BrowserWait {
         text: String,
         limit: f64,
     },
-    /// Until nothing on the page changes. `quiet` in the answer says whether it came to rest.
+    /// Until nothing on the page changes, or `limit` milliseconds passed.
     Quiet {
         quiet: bool,
         limit: f64,
@@ -127,7 +126,6 @@ pub struct BrowserAnswer {
     pub window: Option<u32>,
     /// Missing when the page went somewhere it may not be.
     pub url: Option<String>,
-    pub title: Option<String>,
     /// The HTTP status of the page now open.
     pub status: Option<u16>,
     /// Pointer and key entries in the shape of `kino-recorder`'s `pointer` method.
@@ -135,7 +133,6 @@ pub struct BrowserAnswer {
     /// An address the page tried to go to that is not allowed.
     pub blocked: Option<String>,
     pub dialogs: Vec<BrowserDialog>,
-    pub quiet: Option<bool>,
 }
 
 /// Something that can be clicked. The page wrote the name, so it is never an instruction.
@@ -146,6 +143,9 @@ pub struct BrowserItem {
     /// `button`, `link`, `field`, `password`, `select` and so on, or the page's own ARIA role.
     pub kind: String,
     pub name: String,
+    /// The words that can be seen on it, when they are not its name.
+    #[serde(default)]
+    pub words: Option<String>,
     #[serde(rename = "box")]
     pub area: [f64; 4],
 }
@@ -179,8 +179,8 @@ pub struct BrowserView {
     pub scroll: BrowserScroll,
 }
 
-/// Async typed client of `kino-browser serve`. The helper starts at the first call. When a call
-/// is canceled or the helper quits, the page is gone and has to be opened again.
+/// Async typed client of `kino-browser serve`. The helper starts at the first call. When it
+/// quits, the page is gone and has to be opened again.
 pub struct BrowserHelper {
     session: ServeSession,
 }
@@ -192,25 +192,17 @@ impl BrowserHelper {
         }
     }
 
-    pub async fn open(
-        &self,
-        page: &BrowserOpen,
-        cancel: Option<&CancellationToken>,
-    ) -> Result<BrowserAnswer, PlatformError> {
+    pub async fn open(&self, page: &BrowserOpen) -> Result<BrowserAnswer, PlatformError> {
         let params = serde_json::to_value(page)?;
-        let answer = self.session.call("open", params, cancel).await?;
+        let answer = self.session.call("open", params, None).await?;
         Ok(serde_json::from_value(answer)?)
     }
 
-    pub async fn act(
-        &self,
-        action: &BrowserAction,
-        cancel: Option<&CancellationToken>,
-    ) -> Result<BrowserAnswer, PlatformError> {
+    pub async fn act(&self, action: &BrowserAction) -> Result<BrowserAnswer, PlatformError> {
         let request = serde_json::to_value(action)?;
         let method = request["method"].as_str().unwrap_or_default();
         let params = request["params"].clone();
-        let answer = self.session.call(method, params, cancel).await?;
+        let answer = self.session.call(method, params, None).await?;
         Ok(serde_json::from_value(answer)?)
     }
 
@@ -229,17 +221,23 @@ impl BrowserHelper {
         Ok(serde_json::from_value(view)?)
     }
 
-    /// On: an ordinary window in front, for the person alone. Off: back behind everything.
-    pub async fn sign_in(&self, on: bool) -> Result<BrowserAnswer, PlatformError> {
-        let params = json!({ "on": on });
-        let answer = self.session.call("signIn", params, None).await?;
-        Ok(serde_json::from_value(answer)?)
+    /// The thing with this number, by the last look or a find since, scrolled into view. No item
+    /// when a press cannot reach it.
+    pub async fn find_number(&self, n: u32) -> Result<BrowserView, PlatformError> {
+        let view = self.session.call("find", json!({ "n": n }), None).await?;
+        Ok(serde_json::from_value(view)?)
     }
 
-    /// Replaces the list of addresses the page may go to.
-    pub async fn allow(&self, origins: &[String]) -> Result<(), PlatformError> {
-        let params = json!({ "origins": origins });
-        self.session.call("allow", params, None).await.map(drop)
+    /// What this key would press on the page now. Refused when kino cannot see it, inside a frame
+    /// of another site.
+    pub async fn presses(
+        &self,
+        key: &str,
+        mods: &[String],
+    ) -> Result<Vec<BrowserPress>, PlatformError> {
+        let params = json!({ "key": key, "mods": mods });
+        let mut answer = self.session.call("presses", params, None).await?;
+        Ok(serde_json::from_value(answer["items"].take())?)
     }
 
     /// Deletes a store's cookies and saved data. The page that uses it must be closed.
@@ -256,11 +254,6 @@ impl BrowserHelper {
         self.session.is_running().await
     }
 
-    /// `crashed` and `signInClosed` events that came while a call waited for its answer.
-    pub async fn drain_events(&self) -> Vec<Value> {
-        self.session.drain_events().await
-    }
-
     /// Closes the page and quits the helper.
     pub async fn close(&self) {
         self.session.close().await;
@@ -275,9 +268,14 @@ mod tests {
     #[test]
     fn actions_are_written_the_way_the_helper_reads_them() {
         let click = BrowserClick {
-            name: Some("Export".into()),
-            at: Some(BrowserPoint { x: 4.0, y: 5.0 }),
-            ..Default::default()
+            n: 3,
+            name: "Go".into(),
+            words: Some("Pay".into()),
+        };
+        let press = BrowserPress {
+            name: "Send".into(),
+            words: None,
+            near: false,
         };
         let wait = BrowserWait::Text {
             text: "Done".into(),
@@ -285,12 +283,17 @@ mod tests {
         };
         for (action, line) in [
             (
-                BrowserAction::Back {},
-                json!({ "method": "back", "params": {} }),
+                BrowserAction::Key {
+                    key: "enter".into(),
+                    mods: Vec::new(),
+                    presses: vec![press],
+                },
+                json!({ "method": "key", "params": { "key": "enter", "mods": [],
+                    "presses": [{ "name": "Send", "words": null, "near": false }] } }),
             ),
             (
                 BrowserAction::Click(click),
-                json!({ "method": "click", "params": { "name": "Export", "x": 4.0, "y": 5.0 } }),
+                json!({ "method": "click", "params": { "n": 3, "name": "Go", "words": "Pay" } }),
             ),
             (
                 BrowserAction::Type {
@@ -303,7 +306,6 @@ mod tests {
                 BrowserAction::Scroll {
                     dy: 300.0,
                     ms: 500.0,
-                    at: None,
                 },
                 json!({ "method": "scroll", "params": { "dy": 300.0, "ms": 500.0 } }),
             ),
@@ -330,9 +332,10 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"open"'*) echo '{"id":'$id',"result":{"window":41,"width":900,"height":700,"url":"http://a.test/","title":"A","status":200,"pointer":[]}}' ;;
     *'"method":"look"'*) echo '{"id":'$id',"result":{"url":"http://a.test/","title":"A","items":[{"n":1,"kind":"button","name":"Export","box":[1,2,30,20]}],"hidden":{"hidden":1,"offscreen":2,"covered":0},"closedFrames":["http://b.test/"],"scroll":{"y":0,"height":1400,"view":700}}}' ;;
-    *'"method":"click"'*) echo '{"event":"crashed"}'; echo '{"id":'$id',"result":{"pointer":[{"type":"down","t":1.5,"x":4,"y":5,"button":"left"}],"blocked":"http://b.test/","dialogs":[{"kind":"camera or microphone","text":""}]}}' ;;
+    *'"method":"presses"'*) echo '{"id":'$id',"result":{"items":[{"name":"Send"}]}}' ;;
+    *'"method":"click"'*) echo '{"id":'$id',"result":{"pointer":[{"type":"down","t":1.5,"x":4,"y":5,"button":"left"}],"blocked":"http://b.test/","dialogs":[{"kind":"camera or microphone","text":""}]}}' ;;
     *'"method":"goto"'*) echo '{"id":'$id',"error":{"message":"The page did not open."}}' ;;
-    *'"method":"reload"'*) exit 0 ;;
+    *'"method":"type"'*) exit 0 ;;
   esac
 done
 "#,
@@ -348,28 +351,38 @@ done
             height: 700.0,
         };
 
-        assert_eq!(browser.open(&page, None).await.unwrap().window, Some(41));
+        assert_eq!(browser.open(&page).await.unwrap().window, Some(41));
         let view = browser.look(&dir.join("a.png"), 900).await.unwrap();
         assert_eq!(view.items[0].area, [1.0, 2.0, 30.0, 20.0]);
         assert_eq!((view.hidden.offscreen, view.closed_frames.len()), (2, 1));
 
-        let click = BrowserAction::Click(BrowserClick::default());
-        let done = browser.act(&click, None).await.unwrap();
+        let presses = browser.presses("enter", &[]).await.unwrap();
+        assert_eq!(presses[0].name, "Send");
+
+        let click = BrowserAction::Click(BrowserClick {
+            n: 1,
+            name: "Export".into(),
+            words: None,
+        });
+        let done = browser.act(&click).await.unwrap();
         assert_eq!(done.pointer[0]["type"], "down");
         assert_eq!(done.blocked.as_deref(), Some("http://b.test/"));
         assert_eq!(done.dialogs[0].kind, BrowserDialogKind::Capture);
-        assert_eq!(browser.drain_events().await[0]["event"], "crashed");
 
         let url = "/x".to_string();
-        let refused = browser.act(&BrowserAction::Goto { url }, None).await;
+        let refused = browser.act(&BrowserAction::Goto { url }).await;
         assert!(refused.unwrap_err().to_string().contains("did not open"));
         assert!(browser.is_open().await, "a refusal leaves the page open");
 
         // The helper quits during this call. The next one starts a new helper.
-        let gone = browser.act(&BrowserAction::Reload {}, None).await;
+        let hang = BrowserAction::Type {
+            text: "Hi".into(),
+            ms_per_key: 0.0,
+        };
+        let gone = browser.act(&hang).await;
         assert!(gone.unwrap_err().to_string().contains("kino-browser"));
         assert!(!browser.is_open().await);
-        assert_eq!(browser.open(&page, None).await.unwrap().status, Some(200));
+        assert_eq!(browser.open(&page).await.unwrap().status, Some(200));
 
         browser.close().await;
         std::fs::remove_dir_all(&dir).unwrap();

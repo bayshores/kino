@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use serde_json::{Map, Value, json};
 
 use super::{
-    Active, Recorder, START_FIELDS, State, describe_done, describe_target, failed,
+    Active, Done, Recorder, START_FIELDS, State, describe_done, describe_target, failed,
     format_target_label, none_running, seconds,
 };
 use crate::AgentService;
@@ -19,6 +19,44 @@ pub(super) enum PointerSource {
     Real,
     /// [`Recorder::tell_pointer`]: kino drives the page itself.
     Given,
+}
+
+/// How it stands with the recording of a take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Film {
+    Rolls,
+    /// The person paused it.
+    Paused,
+    /// The person stopped it, its time is up or its window closed.
+    Over,
+}
+
+impl State {
+    fn films(&self, id: &str) -> bool {
+        self.active.as_ref().is_some_and(|active| active.id == id)
+    }
+
+    fn film(&self, id: &str) -> Film {
+        match &self.active {
+            Some(active) if active.id == id && active.paused => Film::Paused,
+            Some(active) if active.id == id => Film::Rolls,
+            _ => Film::Over,
+        }
+    }
+
+    fn last(&mut self, take: bool) -> &mut Option<Done> {
+        if take {
+            &mut self.last_take
+        } else {
+            &mut self.last_done
+        }
+    }
+
+    /// Keeps a recording that ended until its agent asks: a take's result never goes to others.
+    pub(super) fn remember(&mut self, done: Done) {
+        let take = done.take;
+        *self.last(take) = Some(done);
+    }
 }
 
 fn folder_of(svc: &AgentService, id: &str) -> PathBuf {
@@ -45,29 +83,117 @@ impl Recorder {
         let project = Some(project.to_string());
         let started = self.start(state, svc, &options, project, PointerSource::Given);
         let (status, _) = started.await?;
-        state.last_done = None;
+        state.last_take = None;
         Ok(status["id"].as_str().unwrap_or_default().to_string())
     }
 
-    /// Tells the recording what kino's pointer did. False when that recording has ended: the
-    /// person stopped it, or its window closed.
+    /// Tells the recording what kino's pointer did.
     pub(crate) async fn tell_pointer(
         &self,
         svc: &AgentService,
         id: &str,
         events: &[Value],
-    ) -> Result<bool, AgentError> {
+    ) -> Result<Film, AgentError> {
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
         self.finish_if_stopped(state, svc).await;
-        if state.active.as_ref().is_none_or(|active| active.id != id) {
-            return Ok(false);
-        }
         if !events.is_empty() {
             let params = json!({ "events": events });
-            self.call(state, svc, "pointer", params).await?;
+            self.film_call(state, svc, id, "pointer", params).await?;
         }
-        Ok(true)
+        Ok(state.film(id))
+    }
+
+    /// Labels this moment of a take. A paused one takes no marks.
+    pub(crate) async fn mark_film(
+        &self,
+        svc: &AgentService,
+        id: &str,
+        label: &str,
+    ) -> Result<Film, AgentError> {
+        let mut guard = self.state.lock().await;
+        let state = &mut *guard;
+        self.finish_if_stopped(state, svc).await;
+        if state.film(id) == Film::Rolls {
+            let params = json!({ "label": label });
+            let marked = self.film_call(state, svc, id, "mark", params).await?;
+            if let Some(active) = state.active.as_mut().filter(|_| marked.is_some()) {
+                active.marks_count = active.marks_count.saturating_add(1);
+            }
+        }
+        Ok(state.film(id))
+    }
+
+    /// How long the take is by now. `None` when it is over.
+    pub(crate) async fn film_seconds(
+        &self,
+        svc: &AgentService,
+        id: &str,
+    ) -> Result<Option<f64>, AgentError> {
+        let mut guard = self.state.lock().await;
+        let state = &mut *guard;
+        self.finish_if_stopped(state, svc).await;
+        let status = self.film_call(state, svc, id, "status", json!({})).await?;
+        Ok(status.and_then(|status| status["seconds"].as_f64()))
+    }
+
+    /// Asks the helper something about the take `id`. `None` when that take is over, also when it
+    /// ended by itself just now.
+    async fn film_call(
+        &self,
+        state: &mut State,
+        svc: &AgentService,
+        id: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Option<Value>, AgentError> {
+        if !state.films(id) {
+            return Ok(None);
+        }
+        match self.call(state, svc, method, params).await {
+            Ok(answer) => Ok(Some(answer)),
+            Err(error) if state.films(id) => match self.ended(state, svc).await {
+                true => Ok(None),
+                false => Err(error),
+            },
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether the recording is over. One that is ending by itself right now gets the time to
+    /// finish its file, and is kept then.
+    async fn ended(&self, state: &mut State, svc: &AgentService) -> bool {
+        for _ in 0..200 {
+            self.finish_if_stopped(state, svc).await;
+            if state.active.is_none() {
+                return true;
+            }
+            let Ok(status) = self.call(state, svc, "status", json!({})).await else {
+                break;
+            };
+            if matches!(status["state"].as_str(), Some("recording" | "paused")) {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        state.active.is_none()
+    }
+
+    /// Stops the recording that runs now and saves it.
+    pub(super) async fn stop_active(
+        &self,
+        state: &mut State,
+        svc: &AgentService,
+        reason: &str,
+    ) -> Result<Option<Done>, AgentError> {
+        let take = state.active.as_ref().is_some_and(|active| active.take);
+        let reason = json!({ "reason": reason });
+        let summary = self.call(state, svc, "stop", reason).await?;
+        // It was ending by itself already, and its file is not finished yet.
+        if summary["state"] == "stopping" && self.ended(state, svc).await {
+            return Ok(state.last(take).take());
+        }
+        Ok(self.finish(state, svc, &summary).await)
     }
 
     /// Ends the recording `id` and answers its clip like the step stop does. It may have ended
@@ -80,12 +206,10 @@ impl Recorder {
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
         self.finish_if_stopped(state, svc).await;
-        let done = if state.active.as_ref().is_some_and(|active| active.id == id) {
-            let reason = json!({ "reason": "agent" });
-            let summary = self.call(state, svc, "stop", reason).await?;
-            self.finish(state, svc, &summary).await
+        let done = if state.films(id) {
+            self.stop_active(state, svc, "agent").await?
         } else {
-            state.last_done.take_if(|done| done.id == id)
+            state.last_take.take_if(|done| done.id == id)
         };
         let done = done.ok_or_else(|| failed("The recording is gone."))?;
         let told = describe_done(&done);
@@ -99,15 +223,18 @@ impl Recorder {
     pub(crate) async fn throw_away(&self, svc: &AgentService, id: &str) {
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
-        if state.active.as_ref().is_some_and(|active| active.id == id) {
+        if state.films(id) {
             // An error closes the helper, which ends the recording too.
             let reason = json!({ "reason": "agent" });
-            let _ = self.call(state, svc, "stop", reason).await;
+            let stopped = self.call(state, svc, "stop", reason).await;
+            if stopped.is_ok_and(|summary| summary["state"] == "stopping") {
+                self.ended(state, svc).await;
+            }
             state.active = None;
             self.drop_live();
             svc.emit_event(json!({ "type": "recording", "state": "idle" }));
         }
-        if let Some(done) = state.last_done.take_if(|done| done.id == id) {
+        if let Some(done) = state.last_take.take_if(|done| done.id == id) {
             let _ = svc.media().drop_made_media(&[done.media_id]);
             state.last_saved = None;
         }
@@ -172,6 +299,7 @@ impl Recorder {
             folder,
             name,
             project: project.clone(),
+            take: pointer == PointerSource::Given,
             started: std::time::Instant::now(),
             target_label,
             paused: false,

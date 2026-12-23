@@ -26,6 +26,7 @@ use crate::recording_data::{compact_recording, one_sound_track, read_events};
 use crate::types::AgentError;
 
 mod filming;
+pub(crate) use filming::Film;
 
 /// The steps `project {action:"record", options:{step}}` takes.
 pub const RECORD_STEPS: [&str; 9] = [
@@ -75,6 +76,8 @@ struct Active {
     folder: PathBuf,
     name: String,
     project: Option<String>,
+    /// A clip of a shoot (filming.rs), which ends by itself.
+    take: bool,
     started: std::time::Instant,
     target_label: String,
     paused: bool,
@@ -129,6 +132,7 @@ struct SavedSummary {
 #[derive(Clone)]
 struct Done {
     id: String,
+    take: bool,
     media_id: String,
     compact: Value,
     stopped: Option<String>,
@@ -141,6 +145,8 @@ struct State {
     active: Option<Active>,
     // The last recording a stop rule or the person finished, told at the next status or stop.
     last_done: Option<Done>,
+    // The same for a clip of a shoot, which only its own take asks for.
+    last_take: Option<Done>,
     last_saved: Option<SavedSummary>,
     recovered: bool,
 }
@@ -360,6 +366,10 @@ impl Recorder {
         match helper.call(method, params, None).await {
             Ok(value) => Ok(value),
             Err(error) => {
+                // A plain no changes nothing. After a stop that failed, only a new helper helps.
+                if method != "stop" && helper.is_running().await {
+                    return Err(failed(error));
+                }
                 // A helper that quit starts again at the next call.
                 self.drop_live();
                 helper.close().await;
@@ -386,7 +396,7 @@ impl Recorder {
         {
             let summary = stopped.get("summary").cloned().unwrap_or(Value::Null);
             if let Some(done) = self.finish(state, svc, &summary).await {
-                state.last_done = Some(done);
+                state.remember(done);
             }
         }
     }
@@ -406,11 +416,13 @@ impl Recorder {
         match kept {
             Ok(mut done) => {
                 done.id = active.id;
+                done.take = active.take;
                 state.record_saved(active.name, &done.media_id);
                 Some(done)
             }
             Err(error) => Some(Done {
                 id: active.id,
+                take: active.take,
                 media_id: String::new(),
                 compact: Value::Null,
                 stopped: Some("error".into()),
@@ -608,6 +620,9 @@ impl Recorder {
                         "Nothing is recording; start with project {action:\"record\", options:{step:\"start\"}}.",
                     ));
                 }
+                if !by_person && name != "status" {
+                    no_take_runs(state)?;
+                }
                 match name {
                     "mark" => {
                         let label = options
@@ -689,14 +704,10 @@ impl Recorder {
                     }
                     _ => {
                         let reason = if by_person { "person" } else { "agent" };
-                        let summary = self
-                            .call(state, svc, "stop", json!({ "reason": reason }))
-                            .await?;
-                        let done = self.finish(state, svc, &summary).await;
-                        match done {
+                        match self.stop_active(state, svc, reason).await? {
                             // A person's stop is told to the agent at its next status or stop.
                             Some(done) if by_person => {
-                                state.last_done = Some(done.clone());
+                                state.remember(done.clone());
                                 Ok(describe_done(&done))
                             }
                             Some(done) => Ok(describe_done(&done)),
@@ -911,12 +922,24 @@ impl Recorder {
 
 /// One recording at a time.
 fn none_running(state: &State) -> Result<(), AgentError> {
+    no_take_runs(state)?;
     match &state.active {
         Some(active) => Err(failed(format!(
             "A recording is already running ({}); stop it first: project {{action:\"record\", options:{{step:\"stop\"}}}}.",
             active.id
         ))),
         None => Ok(()),
+    }
+}
+
+/// Nobody but the person ends or marks a clip of a shoot: its own take does.
+fn no_take_runs(state: &State) -> Result<(), AgentError> {
+    match &state.active {
+        Some(active) if active.take => Err(AgentError::Locked(
+            "kino is filming a clip of a web page. It ends by itself: wait, then send this again."
+                .into(),
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -1041,6 +1064,7 @@ fn describe_done(done: &Done) -> (Value, String) {
     let mut data = json!({
         "id": done.id, "src": src, "mediaId": done.media_id, "seconds": duration,
         "frame": c["frame"], "clicks": count("clicks"), "keys": count("keys"), "marks": marks,
+        "stopped": done.stopped,
     });
     if let Some(e) = &done.error {
         data["error"] = json!(e);
@@ -1107,6 +1131,7 @@ async fn keep(
     let _ = std::fs::remove_dir_all(folder);
     Ok(Done {
         id: String::new(),
+        take: false,
         media_id,
         compact,
         stopped,
@@ -1128,6 +1153,7 @@ mod tests {
             folder: std::path::PathBuf::from("/tmp/rec-1.kinorec"),
             name: "Take 1".into(),
             project: None,
+            take: false,
             started,
             target_label: "Cursor: app.tsx".into(),
             paused: false,
