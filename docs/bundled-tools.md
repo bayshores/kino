@@ -71,6 +71,8 @@ All seven first-party Swift helpers live in `crates/kino-platform/swift/` and ar
   `AUSoundIsolation` audio unit (macOS 13+) for the `apple` voice isolation engine.
 - **`kino-cutout`** ([kino-cutout.swift](../crates/kino-platform/swift/kino-cutout.swift)): Apple
   Vision subject/person mask generation and object tracking (`cut_out`, `track`).
+- **`kino-dock-tile`** ([kino-dock-tile.swift](../crates/kino-platform/swift/kino-dock-tile.swift)):
+  Dock plug-in in `Contents/PlugIns` that shows the picked app icon while kino is closed.
 - **`kino-measure`** ([kino-measure.swift](../crates/kino-platform/swift/kino-measure.swift)):
   Apple Vision optical flow, subject outlines, text recognition, feature prints, saliency, and sound classification.
 - **`kino-frames`** ([kino-frames.swift](../crates/kino-platform/swift/kino-frames.swift)):

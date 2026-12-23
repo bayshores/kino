@@ -331,6 +331,30 @@ for helper in kino-recorder kino-cutout kino-measure kino-frames kino-voice kino
   fi
 done
 
+# The Dock plug-in that keeps the picked app icon in the Dock while kino is closed.
+if command -v xcrun >/dev/null 2>&1 && xcrun --find swiftc >/dev/null 2>&1; then
+  DOCK_PLUGIN="${CONTENTS_DIR}/PlugIns/kino-dock-tile.docktileplugin"
+  DOCK_PLIST="${DOCK_PLUGIN}/Contents/Info.plist"
+  mkdir -p "${DOCK_PLUGIN}/Contents/MacOS"
+  echo "==> Compiling kino-dock-tile (${HOST_ARCH}-apple-macos14.0, ${SWIFT_OPT})..."
+  xcrun swiftc "${SWIFT_OPT}" \
+    -target "${HOST_ARCH}-apple-macos14.0" \
+    -parse-as-library -emit-library -Xlinker -bundle -module-name KinoDockTilePlugIn \
+    -o "${DOCK_PLUGIN}/Contents/MacOS/kino-dock-tile" \
+    "${REPO_ROOT}/crates/kino-platform/swift/kino-dock-tile.swift"
+  APP_ID="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "${CONTENTS_DIR}/Info.plist")"
+  plutil -create xml1 "${DOCK_PLIST}"
+  plutil -insert CFBundleIdentifier -string "${APP_ID}.dock-tile" "${DOCK_PLIST}"
+  plutil -insert CFBundleExecutable -string "kino-dock-tile" "${DOCK_PLIST}"
+  plutil -insert CFBundleName -string "kino-dock-tile" "${DOCK_PLIST}"
+  plutil -insert CFBundlePackageType -string "BNDL" "${DOCK_PLIST}"
+  plutil -insert CFBundleShortVersionString -string "${BUNDLE_VERSION}" "${DOCK_PLIST}"
+  plutil -insert CFBundleVersion -string "${BUNDLE_VERSION}" "${DOCK_PLIST}"
+  plutil -insert NSPrincipalClass -string "KinoDockTile" "${DOCK_PLIST}"
+else
+  echo "warning: swiftc unavailable; the picked app icon will not show while kino is closed" >&2
+fi
+
 # 5. Optional FFmpeg, FFprobe, and Gifski bundling (--bundle-ffmpeg) + ONNX Runtime dylib
 verify_system_only_dylibs() {
   local bin_path="$1"
@@ -495,6 +519,9 @@ for helper_file in "${HELPERS_DIR}"/*; do
   if [[ -f "${helper_file}" && ! -L "${helper_file}" ]]; then
     sign_item "${helper_file}"
   fi
+done
+for plugin in "${CONTENTS_DIR}/PlugIns"/*; do
+  sign_item "${plugin}"
 done
 shopt -u nullglob
 sign_item "${OUT_PATH}" --deep
