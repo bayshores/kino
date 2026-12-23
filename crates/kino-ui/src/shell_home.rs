@@ -102,6 +102,14 @@ impl KinoWorkspaceView {
             && !self.state.home_vault_open
     }
 
+    /// Whether the What's new card shows. One thing at a time: the news waits behind the
+    /// permissions, the row of projects, the tools page and the tool cards.
+    pub(super) fn news_shows(&self) -> bool {
+        self.state.whats_new_card
+            && self.state.overlay != OverlayState::Permissions
+            && !(self.state.home_vault_open || self.state.tools_open || self.home_cards_open())
+    }
+
     /// Whether nothing is over the cards and Home's pictures may move.
     pub(super) fn home_cards_uncovered(&self) -> bool {
         self.state.overlay == OverlayState::None

@@ -226,6 +226,11 @@ mod tests {
             v.handle_stage_event(StageEvent::ToggleHomeTool("screen".into()), cx);
             assert_eq!(v.state.chat_tools, ["screen"]);
             assert!(v.home_cards_open());
+            // What's new waits until the cards are gone.
+            v.state.whats_new_card = true;
+            assert!(!v.news_shows());
+            v.active_field = ActiveTextField::None;
+            assert!(v.news_shows());
         });
     }
     #[gpui::test]
