@@ -933,6 +933,12 @@ pub async fn handle_look(
     let scene = call_scene(&doc, &codes, input, worked_on_scene(&doc, &state))?.clone();
     let data_dir = svc.config().data_dir.clone();
 
+    // One warning's spot, marked: its id is what the check's line names.
+    if mode == "frame"
+        && let Some(id) = input["ref"].as_str().filter(|id| id.contains('@'))
+    {
+        return Box::pin(crate::attention::look(svc, &project_id, id, input)).await;
+    }
     if mode == "proxy" {
         return mode_proxy(svc, &scene, input, &data_dir).await;
     }

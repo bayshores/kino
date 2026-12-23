@@ -43,8 +43,24 @@ pub fn ask(
     }
 }
 
+/// What only the person's own click allows, never their words told by an agent: what cannot be
+/// taken back, reaches other people, costs money, or goes out with known problems.
+pub fn only_person(kind: &str) -> bool {
+    matches!(
+        kind,
+        "delete-scene"
+            | "delete-project"
+            | "overwrite-export"
+            | "share-link"
+            | "crew-budget"
+            // A button pressed while filming that sends, deletes, pays, publishes or invites.
+            | kino_store::FILM_RISKY
+            | crate::final_tries::EXPORT_ANYWAY
+    )
+}
+
 /// Calls from an agent ask; the person's own calls (the app, the dashboard) and tests do not.
-fn asks_person(caller: &CallerContext) -> bool {
+pub(crate) fn asks_person(caller: &CallerContext) -> bool {
     matches!(caller.channel.as_str(), "mcp" | "cli" | "http")
 }
 
@@ -80,12 +96,18 @@ pub async fn approval_for(
             .as_ref()
             .is_none_or(|ids| ids.iter().all(|id| seen.is_some_and(|s| s.contains(id))))
     };
-    let needed: Vec<ApprovalKindSpec> = asks.into_iter().filter(|a| !covered(a)).collect();
+    let settings = svc.dashboard_state().settings();
+    let mut needed: Vec<ApprovalKindSpec> = asks.into_iter().filter(|a| !covered(a)).collect();
+    // Auto mode asks only about what it must, also when one call asks for two things.
+    if !needed.iter().all(|a| settings.allowed_by_auto(&a.kind)) {
+        needed.retain(|a| !settings.allowed_by_auto(&a.kind));
+    }
     if needed.is_empty() || !is_gated(caller) {
         return Ok(None);
     }
     // A final render or a large import goes on when nobody can answer during this job.
     let kinds: Vec<String> = needed.iter().map(|a| a.kind.clone()).collect();
+    let own_click = kinds.iter().any(|kind| only_person(kind));
     let unseen = crate::nobody::may_go_on(&kinds, input, &svc.config().data_dir);
     let nobody = match project_id.filter(|_| unseen) {
         Some(id) => {
@@ -115,7 +137,7 @@ pub async fn approval_for(
         ApprovalDecision::Denied { kind, summary } => {
             let mut refused = ToolResponse::error(
                 "denied",
-                format!("The person's approval rules deny {summary}."),
+                format!("The person's settings do not allow this: {summary}"),
             )
             .with_next("Do not retry. Leave a note (notes add) if you need it.");
             if let Some(data) = refused.data.as_object_mut() {
@@ -138,9 +160,15 @@ pub async fn approval_for(
             } else {
                 ""
             };
-            let next = format!(
-                "Ask the person in the chat now, in one line (what it is, and \"allow it?\"): they answer it in the kino app or in the chat (record a chat answer with notes {{action:\"answer\", id:\"{id}\", words:\"<their words>\", read_as:\"approve\"}}).{nobody} {renders}Keep working or end your turn; the answer arrives in your inbox."
-            );
+            let next = if own_click {
+                format!(
+                    "Tell the person in one line what waits (Allow or Deny on {id} in the kino app). Only their own click allows it: a yes in the chat does not count here. Go on with the rest; the answer arrives in your inbox."
+                )
+            } else {
+                format!(
+                    "Ask the person in the chat now, in one line (what it is, and \"allow it?\"): they answer it in the kino app or in the chat (record a chat answer with notes {{action:\"answer\", id:\"{id}\", words:\"<their words>\", read_as:\"approve\"}}).{nobody} {renders}Keep working or end your turn; the answer arrives in your inbox."
+                )
+            };
             let text = match approved {
                 None => format!("awaiting_approval {id}: {summary}"),
                 Some(a) if changed => format!(
@@ -153,7 +181,25 @@ pub async fn approval_for(
                     "Not run: it would now do more than the approval named, so it asks again as {id}: {summary}"
                 ),
             };
-            let mut data = json!({ "status": "awaiting_approval", "id": id, "summary": summary });
+            let mut data = json!({ "status": "awaiting_approval", "id": id, "summary": summary, "onlyPerson": own_click });
+            // Where the agent's app can show a question, kino asks it there too.
+            let call = |action: &str| {
+                let mut call = json!({ "action": action, "id": id });
+                if let Some(project) = project_id {
+                    call["project"] = json!(project);
+                }
+                call
+            };
+            data["question"] = crate::signal::question(
+                &if summary.contains('?') {
+                    format!("kino: {summary}")
+                } else {
+                    format!("kino: allow {summary}?")
+                },
+                call("approve"),
+                Some(call("reject")),
+                json!({ "approval": id }),
+            );
             if let Some(r) = rev {
                 data["rev"] = json!(r);
             }

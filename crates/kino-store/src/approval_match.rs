@@ -10,11 +10,17 @@ pub(crate) fn filmed_by(req: &ApprovalRequest) -> Option<(&str, &Vec<String>)> {
 }
 
 /// What makes two calls the same question. Two calls that film the same thing or press the same
-/// button are one, whatever else is in them.
+/// button are one, whatever else is in them, and so is one call sent again with another `why`.
 pub(crate) fn question_key(req: &ApprovalRequest) -> String {
     match filmed_by(req) {
         Some((_, targets)) => serde_json::json!([req.verb, targets.first()]),
-        None => serde_json::json!([req.verb, req.input]),
+        None => {
+            let mut same = req.input.clone();
+            if let Some(fields) = same.as_object_mut() {
+                fields.retain(|key, _| !matches!(key.as_str(), "why" | "next"));
+            }
+            serde_json::json!([req.verb, same])
+        }
     }
     .to_string()
 }

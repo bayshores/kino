@@ -18,9 +18,13 @@ pub const APPROVAL_KINDS: [&str; 10] = [
     "film-risky",
 ];
 
+/// The kind of a final that goes out with known problems, by the person's click.
+pub const EXPORT_ANYWAY: &str = "export-anyway";
+
 /// Kinds the person answers every single time. Ask and Never are the only rules for them: a saved
 /// Allow is dropped when the settings are read, and counts as Ask until then.
-pub const ALWAYS_ASK_KINDS: [&str; 1] = ["film-risky"];
+/// "Export anyway" lets one film out as it is now, so its yes is never a rule either.
+pub const ALWAYS_ASK_KINDS: [&str; 2] = ["film-risky", EXPORT_ANYWAY];
 
 pub const STOP_KINDS: [&str; 4] = ["board", "rough", "color", "sound"];
 pub const STOP_APPROVAL_KINDS: [&str; 4] = [

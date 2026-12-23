@@ -11,6 +11,9 @@ use kino_schema::Document;
 use kino_store::{UpdateProjectOptions, create_operation_request, current_turn};
 use serde_json::{Value, json};
 
+mod retry;
+use retry::{apply_fix, check_retry_entry, sent_whole_again};
+
 use crate::AgentService;
 use crate::blocks_bridge::expand_block_op;
 use crate::board::settle_board;
@@ -22,7 +25,7 @@ use crate::op_list::{Runner, runner};
 use crate::refs::{RefKind, RefResolver, assign_codes, code_of};
 use crate::scene_ops::{SceneBuilder, picked_families};
 use crate::stage_media::StageMedia;
-use crate::translate::{WHEN_WORDS, translate_operations_all};
+use crate::translate::translate_operations_all;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 /// How many refused edits are kept, and how large their file may grow: the oldest go first.
@@ -229,163 +232,10 @@ fn told(same: &[&OpRefusal]) -> String {
     format!("Operations {} ({}): {why}", all.join(", "), first.op_type)
 }
 
-/// A refused edit can be sent again only for the project it was refused on.
-fn check_retry_entry(
-    svc: &AgentService,
-    entry: &Value,
-    key: &str,
-    input: &Value,
-    caller: &CallerContext,
-) -> Result<(), AgentError> {
-    let saved_project = entry.get("projectId").and_then(Value::as_str).unwrap_or("");
-    if let Ok(now_project) = need_project(svc, input, caller)
-        && !saved_project.is_empty()
-        && now_project != saved_project
-    {
-        return Err(AgentError::NotFound(format!(
-            "{key} was refused on project \"{saved_project}\", not \"{now_project}\". Send the operations directly."
-        )));
-    }
-    Ok(())
-}
-
-/// Apply `retry`'s `fix` to the saved ops. Op numbers count from 0, as in "Operation N".
-/// A whole op (it has `op` or `type`) replaces the op, a list replaces it with those ops, other
-/// fields change the op's own fields (null removes one), null drops the op, and a number past
-/// the last adds an op after them. `extra` ops are added at the end.
-fn apply_fix(
-    saved: &[Value],
-    fix: Option<&Value>,
-    extra: Vec<Value>,
-    code: &str,
-) -> Result<(Vec<Value>, String), AgentError> {
-    let Some(fix) = fix.and_then(Value::as_object) else {
-        return Err(AgentError::InvalidInput(
-            "fix must be an object: {\"<op number>\": {fields to change}}.".to_string(),
-        ));
-    };
-    let mut by_number: BTreeMap<usize, &Value> = BTreeMap::new();
-    for (key, value) in fix {
-        let is_canonical = !key.is_empty()
-            && key.bytes().all(|b| b.is_ascii_digit())
-            && (key.len() == 1 || !key.starts_with('0'));
-        let number: usize = if is_canonical {
-            key.parse().map_err(|_| {
-                AgentError::InvalidInput(format!(
-                    "fix key \"{key}\" is not an op number. {code} has {} op(s), numbered 0 to {}; a bigger number adds an op after them.",
-                    saved.len(),
-                    saved.len().saturating_sub(1)
-                ))
-            })?
-        } else {
-            return Err(AgentError::InvalidInput(format!(
-                "fix key \"{key}\" is not an op number. {code} has {} op(s), numbered 0 to {}; a bigger number adds an op after them.",
-                saved.len(),
-                saved.len().saturating_sub(1)
-            )));
-        };
-        by_number.insert(number, value);
-    }
-    let mut out = Vec::new();
-    let mut touched = Vec::new();
-    for (index, op) in saved.iter().enumerate() {
-        let Some(change) = by_number.get(&index) else {
-            out.push(op.clone());
-            continue;
-        };
-        touched.push(index.to_string());
-        match change {
-            Value::Null => {}
-            Value::Array(list) => out.extend(list.iter().cloned()),
-            Value::Object(fields) => {
-                let rename_only =
-                    fields.len() == 1 && (fields.contains_key("op") || fields.contains_key("type"));
-                if !rename_only && (fields.contains_key("op") || fields.contains_key("type")) {
-                    out.push(Value::Object(fields.clone()));
-                } else {
-                    let mut patched = op.as_object().cloned().unwrap_or_default();
-                    for (name, value) in fields {
-                        if value.is_null() {
-                            patched.remove(name);
-                        } else if name == "properties"
-                            && let Some(patch_props) = value.as_object()
-                        {
-                            // Merge `properties` patches without wiping untouched valid keys; strip
-                            // pre-existing invalid layer property names so retrying with a valid
-                            // replacement succeeds without explicitly passing `badKey: null`.
-                            let kind = (patched.get("op"))
-                                .or_else(|| patched.get("type"))
-                                .and_then(Value::as_str);
-                            let takes_times = matches!(kind, Some("add_layer" | "update_layer"));
-                            let is_layer_op = takes_times || kind == Some("update_layers");
-                            if let Some(existing_props) =
-                                patched.get_mut("properties").and_then(Value::as_object_mut)
-                            {
-                                if is_layer_op {
-                                    for bad in
-                                        crate::op_fields::unknown_layer_properties(existing_props)
-                                    {
-                                        if !(takes_times && WHEN_WORDS.contains(&bad.as_str())) {
-                                            existing_props.remove(&bad);
-                                        }
-                                    }
-                                }
-                                for (pk, pv) in patch_props {
-                                    if pv.is_null() {
-                                        existing_props.remove(pk);
-                                    } else {
-                                        existing_props.insert(pk.clone(), pv.clone());
-                                    }
-                                }
-                            } else {
-                                let filtered: serde_json::Map<String, Value> = patch_props
-                                    .iter()
-                                    .filter(|(_, pv)| !pv.is_null())
-                                    .map(|(pk, pv)| (pk.clone(), pv.clone()))
-                                    .collect();
-                                if !filtered.is_empty() {
-                                    patched.insert(name.clone(), Value::Object(filtered));
-                                }
-                            }
-                        } else {
-                            patched.insert(name.clone(), value.clone());
-                        }
-                    }
-                    out.push(Value::Object(patched));
-                }
-            }
-            _ => {
-                return Err(AgentError::InvalidInput(format!(
-                    "fix for op {index} must be an object (fields to change, or a whole op), a list of ops, or null to drop it."
-                )));
-            }
-        }
-    }
-    for (number, change) in by_number.range(saved.len()..) {
-        touched.push(number.to_string());
-        match change {
-            Value::Object(_) => out.push((*change).clone()),
-            Value::Array(list) => out.extend(list.iter().cloned()),
-            _ => {
-                return Err(AgentError::InvalidInput(format!(
-                    "fix key {number} is past the last op ({}), so it adds an op: send an op object or a list of ops.",
-                    saved.len().saturating_sub(1)
-                )));
-            }
-        }
-    }
-    out.extend(extra);
-    if out.is_empty() {
-        return Err(AgentError::InvalidInput(format!(
-            "The fix drops every op of {code}, so there is nothing to send."
-        )));
-    }
-    let summary = if touched.is_empty() {
-        format!("retried {code} unchanged")
-    } else {
-        format!("retried {code} with fixes to op {}", touched.join(", "))
-    };
-    Ok((out, summary))
+/// A new text layer sent without a width: `fit_new_text` measures it, which takes the fonts.
+fn needs_text_size(op: &Value) -> bool {
+    let sent = |key: &str| !op["properties"][key].is_null();
+    op["type"] == "add_layer" && op["layerType"] == "text" && !sent("width") && !sent("textResize")
 }
 
 fn extract_raw_ops(input: &Value) -> Result<Vec<Value>, AgentError> {
@@ -1413,6 +1263,18 @@ pub(crate) async fn apply_agent_ops_all(
                     continue;
                 }
                 applied
+            } else if needs_text_size(op) {
+                // New text gets a box of its words' size, so what is placed by it clears it.
+                let fonts = font_registry.get_or_insert_with(|| {
+                    let mut fonts = svc.base_fonts();
+                    StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
+                    fonts
+                });
+                let context = OperationContext {
+                    fonts: Some(fonts),
+                    ..Default::default()
+                };
+                apply_operations(&working_doc, std::slice::from_ref(op), &context)
             } else {
                 apply_operations(&working_doc, std::slice::from_ref(op), &op_ctx)
             };
@@ -1654,7 +1516,12 @@ pub async fn handle_edit(
                     .into_iter()
                     .collect(),
             };
-            let (fixed, summary) = apply_fix(&saved, input.get("fix"), extra, &key)?;
+            let (fixed, summary) = if sent_whole_again(&saved, &extra) {
+                let said = format!("{key}: took ops as the whole edit sent again, without fix");
+                (extra, said)
+            } else {
+                apply_fix(&saved, input.get("fix"), extra, &key)?
+            };
             if let Some(base) = merged.as_object_mut() {
                 for stale in ["operations", "op", "type"] {
                     base.remove(stale);
@@ -1937,6 +1804,32 @@ pub async fn handle_edit(
         },
     ));
 
+    // Only layers the edit placed itself: a recipe's are tuned already.
+    let placed: Vec<String> = translated
+        .operations
+        .iter()
+        .filter(|op| {
+            matches!(
+                op["type"].as_str(),
+                Some("add_layer" | "update_layer" | "update_layers" | "place")
+            )
+        })
+        .flat_map(|op| {
+            let named = referenced_ids(op).into_iter().map(str::to_string);
+            named.chain(created_ids(op)).collect::<Vec<_>>()
+        })
+        .collect();
+    block_notes.extend(crate::snap::near_misses(
+        &entry.document,
+        &working_doc,
+        &placed,
+        || {
+            let mut fonts = svc.base_fonts();
+            StageMedia::new(svc.media()).register_fonts(&mut fonts, &working_doc);
+            fonts
+        },
+    ));
+
     if let Some(note) = retry_note {
         block_notes.insert(0, note);
     }
@@ -1958,6 +1851,14 @@ pub async fn handle_edit(
     let unbuilt = |after: &kino_schema::Document| {
         crate::order::refuse_unbuilt(&state, &settings, caller, &entry.document, after, &picture)
     };
+    block_notes.extend(crate::order::order_reminder(
+        &state,
+        &settings,
+        caller,
+        &entry.document,
+        &working_doc,
+        &picture,
+    ));
     if let Some(work) = footage.as_ref().filter(|w| !dry_run && !w.skip_finish) {
         if let Some(refused) = unbuilt(&working_doc) {
             return Ok(refused);
@@ -2032,7 +1933,7 @@ pub async fn handle_edit(
         let scene_names: Vec<&str> = removed.iter().map(|scene| scene.name.as_str()).collect();
         let more = names.len().saturating_sub(8);
         let summary = format!(
-            "deleting {} scene{} in {project_id}: {}{}",
+            "Delete {} scene{}? {}{}",
             removed.len(),
             if removed.len() == 1 { "" } else { "s" },
             names.iter().take(8).cloned().collect::<Vec<_>>().join(", "),
@@ -2535,6 +2436,11 @@ fn compute_check_delta(
         })
         .collect();
 
+    let name_of = |id: &str| {
+        let all = after_doc.scenes.iter().flat_map(|s| &s.layers);
+        let layer = all.into_iter().find(|l| l.id == id);
+        layer.map_or_else(|| id.to_string(), |l| l.name.clone())
+    };
     let new_count = new_blocking.len();
     let top: Vec<Value> = new_blocking.into_iter().take(3).collect();
     let summary = if new_count > 0 {
@@ -2544,7 +2450,7 @@ fn compute_check_delta(
                 format!(
                     "{} ({})",
                     f["code"].as_str().unwrap_or("finding"),
-                    f["target"].as_str().unwrap_or("")
+                    name_of(f["target"].as_str().unwrap_or(""))
                 )
             })
             .collect();

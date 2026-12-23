@@ -25,6 +25,8 @@ pub(crate) fn approval_question(approval: &ApprovalRecord) -> String {
         // Saved by an older kino, or a kind this app does not know.
         match approval.summary.trim() {
             "" => format!("Approve {}?", approval.verb),
+            // The engine already asked it as a question ("Export "Reel" anyway? ...").
+            question if question.contains('?') => question.to_string(),
             summary => format!("Allow {summary}?"),
         }
     })

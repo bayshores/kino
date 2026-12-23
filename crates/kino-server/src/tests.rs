@@ -1259,3 +1259,78 @@ async fn revoking_a_link_or_trashing_its_project_closes_the_open_viewer() {
     }
     running.shutdown().await.unwrap();
 }
+
+/// The app reads what waits and what is wrong, with a picture of the spot; an agent cannot say it
+/// is the app.
+#[tokio::test]
+async fn attention_lists_warnings_with_a_picture_and_the_wire_cannot_be_the_person() {
+    let (_dir, service) = temp_service();
+    let doc = kino_schema::create_document();
+    let created = service.store().create_project(doc, None).await.unwrap();
+    let pid = created.document.id.clone();
+    let text = json!({ "op": "add_layer", "layerType": "text", "name": "Words",
+        "properties": { "text": "Lorem ipsum", "x": 200, "y": 200 } });
+    let ops = json!({ "project": pid, "ops": [text] });
+    let direct = kino_agent::CallerContext::for_channel("test");
+    let added = service.call(kino_agent::ToolVerb::Edit, ops, direct).await;
+    assert!(added.unwrap().ok);
+    let held = service.dashboard_state().set_hold(true, "lunch").await;
+    held.unwrap();
+    let app = build_router(service.clone(), loopback_config(None));
+    let get = async |uri: String| {
+        let asked = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        app.clone().oneshot(asked).await.unwrap()
+    };
+    let now = read_json(get(format!("/api/dashboard/attention?project={pid}")).await).await;
+    assert_eq!(now["waiting"][0]["kind"], "hold");
+    let warnings = now["warnings"].as_array().unwrap();
+    let found = warnings.iter().find(|w| w["rule"] == "placeholder_text");
+    let found = found.unwrap_or_else(|| panic!("{now}"));
+    assert_eq!(
+        (&found["level"], &found["waitingFor"]),
+        (&json!("broken"), &json!("agent"))
+    );
+    let id = found["id"].as_str().unwrap().replace(' ', "%20");
+    let picture = get(format!(
+        "/api/dashboard/attention/picture?project={pid}&id={id}"
+    ))
+    .await;
+    assert_eq!(picture.status(), StatusCode::OK);
+    assert_eq!(picture.headers()[header::CONTENT_TYPE], "image/jpeg");
+    assert!(read_bytes(picture).await.starts_with(&[0xff, 0xd8]));
+    let gone = get(format!(
+        "/api/dashboard/attention/picture?project={pid}&id=x@y@0"
+    ))
+    .await;
+    assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+
+    let sent = Request::builder()
+        .method(Method::POST)
+        .uri("/api/agent/notes")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-kino-channel", "desktop")
+        .body(Body::from(json!({ "action": "unhold" }).to_string()))
+        .unwrap();
+    let refused = read_json(app.clone().oneshot(sent).await.unwrap()).await;
+    assert!(refused.to_string().contains("yours"), "{refused}");
+    assert!(service.dashboard_state().hold().on);
+
+    // A click carried from the agent's app answers kino's question. Under that name nothing else
+    // passes: a delete still asks.
+    let click = async |verb: &str, input: Value| {
+        let sent = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/agent/{verb}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-kino-channel", "asked")
+            .body(Body::from(input.to_string()))
+            .unwrap();
+        read_json(app.clone().oneshot(sent).await.unwrap()).await
+    };
+    click("notes", json!({ "action": "unhold" })).await;
+    assert!(!service.dashboard_state().hold().on);
+    let asks = click("project", json!({ "action": "archive", "id": pid })).await;
+    assert_eq!(asks["data"]["status"], "awaiting_approval", "{asks}");
+    let kept = service.store().get_project(&pid).await.unwrap().unwrap();
+    assert!(kept.trashed_at.is_none());
+}

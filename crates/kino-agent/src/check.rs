@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::AgentService;
 use crate::call_target::{call_scene, need_project, worked_on_scene};
 use crate::check_facts::{self, CheckFacts};
+use crate::final_judge::{Blocked, program_unchecked};
 use crate::kept_pictures::PictureFolder;
 use crate::refs::{assign_codes, code_of, ref_name};
 use crate::stage_media::StageMedia;
@@ -74,7 +75,7 @@ const BRIEF_RULES: [&str; 9] = [
     "busy_edit",
 ];
 /// The rules line, word for word.
-pub(crate) const CHECK_RULES: &str = "Rules: render checks (missing_media, empty_text, off_canvas, past_scene_end, missing_font, missing_glyphs, program_error), gates that block a final render (linear_motion, reading_time, type_min, overlap, safe_zone, contrast, flashing, luma_jump, frozen_picture, assertions, spring_on_fade, same_motion, promo_basics, program_no_effect; av_offset after it), and warnings (in a real edit, a brief and 30+ layers, each also blocks a final render until fixed or waived, but a taste one: restraint, off_beat, jump_cut, end_on_fade and the like ride on its receipt as open notes); advice (info) never blocks. library {topic:\"rules\", name:\"quality\"} explains each.";
+pub(crate) const CHECK_RULES: &str = "Rules: render checks (missing_media, empty_text, off_canvas, past_scene_end, missing_font, missing_glyphs, program_error), gates that block a final render until fixed (overlap, contrast, flashing, frozen_picture, speech_cut, out_of_sync, assertions, placeholder_text; av_offset after it), ones that stop it once, then go out on its receipt (type_min, reading_time, safe_zone, soft_upscale, font_fallback, luma_jump, program_no_effect), and taste, which never blocks (linear_motion, repetitive_motion, lone_zoom, spring_on_fade, restraint, off_beat, jump_cut). kino counts the tries: after 2 changes that did not clear it, the person is asked to export anyway while you go on with a draft. look {mode:\"frame\", ref:\"<rule>@<layer>@<seconds>\"} shows the spot marked. library {topic:\"rules\", name:\"quality\"} explains each.";
 /// Projects whose check has shown its rules line since kino started (most 256, oldest dropped).
 static RULES_SHOWN: std::sync::Mutex<std::collections::VecDeque<String>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
@@ -88,6 +89,18 @@ pub(crate) struct Entry<'a> {
     fix: Option<String>,
     fix_value: Option<Value>,
     auto: bool,
+}
+
+impl<'a> Entry<'a> {
+    pub(crate) fn finding(&self) -> &'a Finding {
+        self.finding
+    }
+    pub(crate) fn fix_words(&self) -> Option<&str> {
+        self.fix.as_deref()
+    }
+    pub(crate) fn is_auto(&self) -> bool {
+        self.auto
+    }
 }
 
 /// Formats seconds to the hundredth without trailing zeroes ("1.5", "2").
@@ -249,8 +262,15 @@ fn finding_line(entry: &Entry<'_>) -> String {
         .as_ref()
         .map(|text| format!(" fix{}: {text}", if entry.auto { "(auto)" } else { "" }))
         .unwrap_or_default();
+    // An error that does not hold a final back until it is fixed says so.
+    let level = match (f.severity, kino_quality::level_of(f, true)) {
+        (Severity::Error, _) if f.waived => "",
+        (Severity::Error, kino_quality::Level::Taste) => " (taste: never blocks)",
+        (Severity::Error, kino_quality::Level::Look) => " (one try, then it goes out)",
+        _ => "",
+    };
     format!(
-        "{severity} {} {}{at}: {}{fix}",
+        "{severity} {} {}{at}{level}: {}{fix}",
         f.rule, entry.reference, f.message
     )
 }
@@ -1074,7 +1094,7 @@ pub(crate) async fn final_render_blockers(
     doc: &Document,
     scene: &Scene,
     gate: &FinalGate,
-) -> Result<Option<String>, AgentError> {
+) -> Result<Option<Blocked>, AgentError> {
     let FinalGate {
         still,
         fps,
@@ -1111,49 +1131,25 @@ pub(crate) async fn final_render_blockers(
                         Err(why) => why,
                         Ok(_) => "no picture was drawn".to_string(),
                     };
-                    return Ok(Some(program_unchecked(scene, &codes, &why)));
+                    return Ok(Some(Blocked::Unchecked(program_unchecked(
+                        scene, &codes, &why,
+                    ))));
                 }
                 _ => svc.cached_data_check(project_id, rev, doc, scene, fps, &facts)?,
             }
         }
     };
-    let mut blocking = crate::final_gates::check_blockers(&report, &state, doc, still);
+    let real = !still && crate::critique::real_edit(&state, doc);
+    let mut blocking: Vec<Finding> =
+        crate::final_gates::check_blockers(&report, &state, doc, still)
+            .into_iter()
+            .cloned()
+            .collect();
     if blocking.is_empty() {
         return Ok(None);
     }
     blocking.sort_by_key(|f| severity_rank(f.severity));
-    let scene_name = code_of(&scene.id, &codes).unwrap_or(&scene.id).to_string();
-    let count = blocking.len();
-    let mut lines = vec![format!(
-        "{count} open finding{} in {scene_name} block a final render (fix each):",
-        if count == 1 { "" } else { "s" }
-    )];
-    for f in blocking.iter().take(12) {
-        let target = f
-            .item_id
-            .as_deref()
-            .or(f.layer_id.as_deref())
-            .map(|id| format!(" [{}]", code_of(id, &codes).unwrap_or(id)))
-            .unwrap_or_default();
-        lines.push(format!(
-            "  {} {}{target}: {}",
-            f.severity.as_str(),
-            f.rule,
-            f.message
-        ));
-    }
-    if count > 12 {
-        lines.push(format!("  +{} more", count - 12));
-    }
-    Ok(Some(lines.join("\n")))
-}
-
-/// The refusal of a scene whose program could not be drawn to check it.
-fn program_unchecked(scene: &Scene, codes: &kino_store::AgentCodes, why: &str) -> String {
-    let name = code_of(&scene.id, codes).unwrap_or(&scene.id);
-    format!(
-        "{name} has a GPU program, and its pictures could not be checked ({why}). A final render needs that check: run it where kino has a graphics adapter, or remove the program."
-    )
+    Ok(Some(Blocked::Found(blocking, real)))
 }
 
 /// One scene's reference findings formatted for `look {mode:"versus"}`.

@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::layer_span;
+use crate::layout_ops::{place_op, place_refused, split_place};
 use crate::op_fields::{
     LAYER_PROPERTY_NAMES, expand_outline_glow, layer_property_problem, op_field_problem,
     unknown_layer_properties, unknown_op_fields,
@@ -2033,6 +2034,7 @@ pub fn translate_operations_all(
             };
             let op = word("type").or_else(|| word("op")).unwrap_or_default();
             let (id, name) = (word("id"), word("name"));
+            let (shaped, beside) = split_place(shaped, &op);
             resolver.works_on(WorksOn::of(&op));
             match translate_one_op(
                 doc,
@@ -2044,7 +2046,26 @@ pub fn translate_operations_all(
                 raw_idx,
                 shaped,
             ) {
-                Ok(emitted) => {
+                Ok(mut emitted) => {
+                    if let Some(place) = beside {
+                        let made = emitted[0].pointer("/properties/id").cloned();
+                        match place_op(place, made).and_then(|place| {
+                            translate_one_op(
+                                doc,
+                                resolver,
+                                default_scene_id,
+                                known,
+                                &mut cutouts,
+                                &mut fixes,
+                                raw_idx,
+                                place,
+                            )
+                            .map_err(|err| err.message)
+                        }) {
+                            Ok(placed) => emitted.extend(placed),
+                            Err(message) => errors.push(place_refused(raw_idx, &op, &message)),
+                        }
+                    }
                     let count = emitted.len();
                     out_ops.extend(emitted);
                     sources.resize(sources.len() + count, raw_idx);
@@ -2261,6 +2282,14 @@ fn translate_one_op(
     }
 
     if op_type == "waive_check" || op_type == "unwaive_check" {
+        // "remove" on the op that adds one reads as the op that takes it back.
+        let remove = obj.remove("remove") == Some(json!(true));
+        let op_type = if remove {
+            obj.insert("type".to_string(), json!("unwaive_check"));
+            "unwaive_check".to_string()
+        } else {
+            op_type
+        };
         let before = crate::waiver_ops::name_targets(doc, resolver, &op_type, &mut obj).map_err(
             |(message, suggestions)| TranslationError {
                 index: raw_idx,
@@ -2759,8 +2788,8 @@ fn translate_one_op(
         obj.insert("sceneId".to_string(), Value::String(fallback));
     }
 
-    // place {on, of} names its video; the layout ops (align, distribute, stack, fit) their fields,
-    // and within/into as a slot or a layer.
+    // place {on, of} names its video; the layout ops (place, align, snap, distribute, stack, fit)
+    // their fields, and within/into as a slot or a layer.
     if crate::face_place::is_on_face(&obj) {
         resolve_known(obj.get_mut("of"), RefKind::Layer, resolver);
     } else if runs == Some(Runner::Layout) {
