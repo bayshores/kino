@@ -349,26 +349,10 @@ async fn source_file(
             ),
         ));
     }
-    let part = PathBuf::from(format!("{}.part", file.display()));
-    let kept = fs::create_dir_all(folder)
-        .and_then(|()| fs::write(&part, &bytes))
-        .and_then(|()| private(&part))
-        .and_then(|()| fs::rename(&part, &file));
-    if let Err(e) = kept {
-        let _ = fs::remove_file(&part);
-        return Err(failed("failed", format!("kino could not keep {name}: {e}")));
-    }
+    kino_store::atomic::write_atomic_fast(&file, &bytes, kino_store::atomic::FILE_MODE)
+        .map_err(|e| failed("failed", format!("kino could not keep {name}: {e}")))?;
     keep_under_limit(folder, &file, KEPT_BYTES);
     Ok(file)
-}
-
-fn private(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
 }
 
 /// Deletes the oldest files of `folder` (by modified time) until it holds `limit` bytes or less;

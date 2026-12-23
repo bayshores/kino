@@ -426,14 +426,10 @@ pub(crate) fn read_record(data_dir: &Path, id: &str) -> Option<RefRecord> {
 }
 
 pub(crate) fn write_record(data_dir: &Path, record: &RefRecord) -> Result<(), AgentError> {
-    let dir = records_dir(data_dir);
-    fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{}.json", safe_name(&record.id)));
-    let partial = path.with_extension("json.partial");
+    let path = records_dir(data_dir).join(format!("{}.json", safe_name(&record.id)));
     let bytes = serde_json::to_vec_pretty(record)
         .map_err(|e| AgentError::Internal(format!("reference record: {e}")))?;
-    fs::write(&partial, bytes)?;
-    fs::rename(&partial, &path)?;
+    kino_store::atomic::write_atomic_fast(&path, &bytes, kino_store::atomic::FILE_MODE)?;
     prune_records(data_dir, KEPT_RECORDS);
     Ok(())
 }

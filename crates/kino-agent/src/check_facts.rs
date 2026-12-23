@@ -1622,19 +1622,15 @@ pub(crate) fn store_cached_perception(data_dir: &std::path::Path, mut entry: Cac
     }
     let key = (entry.project_id.clone(), entry.rev, entry.scene_id.clone());
     let dir = perception_dir(data_dir);
-    if std::fs::create_dir_all(&dir).is_ok()
-        && let Ok(bytes) = serde_json::to_vec(&entry)
-    {
+    if let Ok(bytes) = serde_json::to_vec(&entry) {
         let target = dir.join(perception_file_name(
             &entry.project_id,
             entry.rev,
             &entry.scene_id,
         ));
-        let partial = target.with_extension("json.partial");
-        if std::fs::write(&partial, &bytes).is_ok() && std::fs::rename(&partial, &target).is_ok() {
+        let mode = kino_store::atomic::FILE_MODE;
+        if kino_store::atomic::write_atomic_fast(&target, &bytes, mode).is_ok() {
             prune_perception_disk(&dir, &target);
-        } else {
-            let _ = std::fs::remove_file(&partial);
         }
     }
     if let Ok(mut cache) = perception_lru().lock() {
