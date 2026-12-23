@@ -206,6 +206,55 @@ fn color4(params: &BTreeMap<String, Value>, key: &str, default: &str) -> [f32; 4
     }
 }
 
+const SKIN: &str = "#E0A080";
+
+/// The color a duotone or tritone leaves alone: its hue (0 to 1), how far from it still counts
+/// (degrees), and how much of it stays (0 is none).
+fn kept_color(params: &BTreeMap<String, Value>) -> [f32; 4] {
+    let color = match string(params, "keep", "none") {
+        "skin" => color4(&BTreeMap::new(), "", SKIN),
+        "color" => color4(params, "keepColor", SKIN),
+        _ => return [0.0; 4],
+    };
+    let reach = match num(params, "keepRange", 0.0) {
+        range if range > 0.0 => range,
+        _ => 25.0,
+    };
+    [hue_of(color), reach, num(params, "keepAmount", 0.6), 0.0]
+}
+
+/// Hue of a color, 0 to 1.
+fn hue_of([r, g, b, _]: [f32; 4]) -> f32 {
+    let (high, low) = (r.max(g).max(b), r.min(g).min(b));
+    let span = high - low;
+    if span <= 0.0 {
+        return 0.0;
+    }
+    let sixths = if high == r {
+        (g - b) / span
+    } else if high == g {
+        2.0 + (b - r) / span
+    } else {
+        4.0 + (r - g) / span
+    };
+    (sixths / 6.0).rem_euclid(1.0)
+}
+
+/// The number `blend_rgb` in `shaders.wgsl` knows a blend by.
+fn blend_number(params: &BTreeMap<String, Value>) -> f32 {
+    match string(params, "blend", "normal") {
+        "multiply" => 2.0,
+        "screen" => 3.0,
+        "overlay" => 4.0,
+        "difference" => 11.0,
+        _ => 0.0,
+    }
+}
+
+fn on_off(params: &BTreeMap<String, Value>, key: &str, default: bool) -> f32 {
+    f32::from(u8::from(boolean(params, key, default)))
+}
+
 fn parse_curve_points(params: &BTreeMap<String, Value>, key: &str) -> Vec<[f64; 2]> {
     let Some(arr) = params.get(key).and_then(|v| v.as_array()) else {
         return vec![[0.0, 0.0], [1.0, 1.0]];
@@ -543,6 +592,7 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
             u.header[0] = 29.0;
             u.p0 = [num(p, "midpoint", 0.5), num(p, "contrast", 0.9), 0.66, 0.35];
             u.p1 = [0.0, 0.0, 0.0, 0.0];
+            u.p2 = kept_color(p);
             u.c0 = color4(p, "shadowColor", "#1400FF");
             u.c2 = color4(p, "highlightColor", "#FFE4E4");
         }
@@ -555,6 +605,7 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 num(p, "softness", 0.35),
             ];
             u.p1 = [1.0, 0.0, 0.0, 0.0];
+            u.p2 = kept_color(p);
             u.c0 = color4(p, "shadowColor", "#1A1033");
             u.c1 = color4(p, "midtoneColor", "#E94F64");
             u.c2 = color4(p, "highlightColor", "#FFE9B0");
@@ -653,7 +704,6 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
             u.header[0] = 50.0;
             let mode = match string(p, "mode", "add") {
                 "behind" => 1.0,
-                "spill" => 2.0,
                 _ => 0.0,
             };
             u.p0 = [
@@ -683,6 +733,13 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 num(p, "softness", 0.2),
                 num(p, "colorMix", 0.0),
             ];
+            let behind = string(p, "source", "bright") == "behind";
+            u.p2 = [
+                f32::from(u8::from(behind)),
+                num(p, "lightSize", 0.4),
+                0.0,
+                0.0,
+            ];
             u.c0 = color4(p, "color", "#FFFFFF");
         }
         "lens-flare" => {
@@ -705,6 +762,7 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 num(p, "ghosts", 1.0),
                 num(p, "thickness", 1.0),
             ];
+            u.p2 = [num(p, "softness", 0.0), num(p, "length", 1.0), 0.0, 0.0];
             u.c0 = color4(p, "color", "#FFC890");
         }
         "rim-light" => {
@@ -713,7 +771,7 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 num(p, "width", 4.0),
                 num(p, "angle", -45.0).to_radians(),
                 num(p, "intensity", 1.0),
-                num(p, "spread", 20.0),
+                0.0,
             ];
             u.p1 = [
                 if string(p, "edge", "inside") == "outside" {
@@ -726,8 +784,18 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 } else {
                     0.0
                 },
+                if string(p, "style", "even") == "lobes" {
+                    1.0
+                } else {
+                    0.0
+                },
                 0.0,
-                0.0,
+            ];
+            u.p2 = [
+                num(p, "lobeSize", 100.0),
+                num(p, "crawl", 40.0),
+                num(p, "lobeRate", 12.0),
+                num(p, "flicker", 0.3),
             ];
             u.c0 = color4(p, "color", "#FFFFFF");
         }
@@ -756,8 +824,20 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                     0.0
                 },
             ];
+            u.p1 = [
+                on_off(p, "keepPicture", false),
+                num(p, "threshold", 0.42),
+                if string(p, "where", "shadows") == "highlights" {
+                    1.0
+                } else {
+                    0.0
+                },
+                num(p, "dotPitch", 0.0),
+            ];
+            u.p2 = [num(p, "angle", 45.0).to_radians(), 0.0, 0.0, 0.0];
             u.c0 = color4(p, "shadowColor", "#2A2A30");
             u.c1 = color4(p, "highlightColor", "#F5EFE4");
+            u.c2 = color4(p, "dotColor", "#000000");
         }
         "noise-mask" => {
             u.header[0] = 62.0;
@@ -781,6 +861,8 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 num(p, "progress", 1.0),
                 2.0,
             ];
+            u.p1 = [num(p, "outline", 0.0), 0.0, 0.0, 0.0];
+            u.c0 = color4(p, "outlineColor", "#000000");
         }
         "rgb-shift" | "chromatic-aberration" => {
             u.header[0] = 64.0;
@@ -803,7 +885,7 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
             u.p1 = [
                 num(p, "centerX", 0.5),
                 num(p, "centerY", 0.5),
-                num(p, "edgeThreshold", 0.1),
+                0.0,
                 num(p, "falloff", 2.0),
             ];
         }
@@ -856,7 +938,20 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 num(p, "opacity", 0.85),
                 num(p, "angle", 180.0).to_radians(),
             ];
-            u.p1 = [0.0, 0.5, 0.5, 0.0];
+            let half_width = 0.14 * num(p, "thickness", 4.0) / 4.0;
+            u.p1 = [0.0, 0.5, 0.5, half_width.clamp(0.01, 0.5)];
+            u.p2 = [
+                num(p, "length", 0.35),
+                num(p, "speed", 2.5) / 2.5,
+                num(p, "fade", 0.0),
+                0.0,
+            ];
+            u.p3 = [
+                num(p, "rate", 0.0),
+                num(p, "variation", 0.6),
+                blend_number(p),
+                0.0,
+            ];
             u.c0 = color4(p, "color", "#FFFFFF");
         }
         "impact-lines" => {
@@ -873,6 +968,12 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 num(p, "centerY", 0.5),
                 num(p, "inner", 0.45),
             ];
+            u.p3 = [
+                num(p, "rate", 12.0),
+                num(p, "variation", 0.6),
+                blend_number(p),
+                num(p, "taper", 1.0),
+            ];
             u.c0 = color4(p, "color", "#FFFFFF");
         }
         "film-burn" => {
@@ -883,6 +984,15 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 num(p, "scale", 1.0),
                 num(p, "speed", 0.6),
             ];
+            let edge = match string(p, "edge", "left") {
+                "right" => 1.0,
+                "top" => 2.0,
+                "bottom" => 3.0,
+                "corner" => 4.0,
+                "all" => 5.0,
+                _ => 0.0,
+            };
+            u.p1 = [edge, 0.0, 0.0, 0.0];
             u.c0 = color4(p, "deep", "#8C1406");
             u.c1 = color4(p, "mid", "#FF6A13");
             u.c2 = color4(p, "hot", "#FFE08A");
@@ -890,11 +1000,24 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
         "lightning" => {
             u.header[0] = 70.0;
             u.p0 = [
-                num(p, "bolts", 3.0),
+                0.0,
                 num(p, "jag", 0.3),
                 num(p, "thickness", 10.0),
                 num(p, "glow", 0.6),
             ];
+            u.p1 = [
+                num(p, "startX", 0.5),
+                num(p, "startY", 0.5),
+                num(p, "endX", 0.5),
+                num(p, "endY", 0.5),
+            ];
+            u.p2 = [
+                num(p, "rate", 12.0),
+                num(p, "opacity", 1.0),
+                num(p, "life", 1.0),
+                num(p, "flash", 0.0),
+            ];
+            u.p3 = [num(p, "breaks", 0.0), 0.0, 0.0, 0.0];
             u.c0 = color4(p, "color", "#EAF0FF");
             u.c1 = color4(p, "core", "#FFFFFF");
         }
@@ -908,12 +1031,7 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 num(p, "baseSpeed", 0.25),
                 0.0,
             ];
-            u.p1 = [
-                num(p, "scaleFactor", 0.7),
-                num(p, "lineOffset", 0.5),
-                0.0,
-                0.0,
-            ];
+            u.p1 = [0.0, num(p, "lineOffset", 0.5), 0.0, 0.0];
         }
         "grid-scroll-y" => {
             u.header[0] = 80.0;
@@ -923,12 +1041,7 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 0.0,
                 num(p, "baseSpeed", 0.25),
             ];
-            u.p1 = [
-                num(p, "scaleFactor", 0.7),
-                num(p, "lineOffset", 0.5),
-                0.0,
-                0.0,
-            ];
+            u.p1 = [0.0, num(p, "lineOffset", 0.5), 0.0, 0.0];
         }
         "noise-tile" => {
             u.header[0] = 80.0;
@@ -938,7 +1051,7 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 num(p, "noiseMoveX", 0.6),
                 num(p, "noiseMoveY", 0.4),
             ];
-            u.p1 = [num(p, "scale", 1.0), 0.0, 0.0, 0.0];
+            u.p1 = [num(p, "scale", 1.0) - 1.0, 0.0, 0.0, 0.0];
         }
         "inward-echoes" => {
             u.header[0] = 81.0;
@@ -953,7 +1066,7 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
             u.header[0] = 82.0;
             u.p0 = [
                 num(p, "angle", 300.0).to_radians(),
-                num(p, "blurAmount", 0.18),
+                0.0,
                 num(p, "repeats", 40.0),
                 num(p, "centerX", 0.5),
             ];
@@ -995,6 +1108,12 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 num(p, "rotateY", 0.0).to_radians(),
                 num(p, "rotateX", 0.0).to_radians(),
                 num(p, "perspective", 0.45),
+                num(p, "rotateZ", 0.0).to_radians(),
+            ];
+            u.p1 = [
+                on_off(p, "showFront", true),
+                on_off(p, "showBack", true),
+                0.0,
                 0.0,
             ];
         }
@@ -1004,6 +1123,12 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 num(p, "rotationY", 0.0).to_radians(),
                 num(p, "rotationX", 0.0).to_radians(),
                 num(p, "perspective", 0.45),
+                num(p, "rotationZ", 0.0).to_radians(),
+            ];
+            u.p1 = [
+                on_off(p, "frontFace", true),
+                on_off(p, "backFace", true),
+                0.0,
                 0.0,
             ];
         }
@@ -1037,10 +1162,10 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 num(p, "direction", 90.0).to_radians(),
             ];
             u.p1 = [
-                num(p, "count", 4.0).clamp(1.0, 16.0),
+                num(p, "wind", 0.0),
                 num(p, "turbulence", 60.0),
                 num(p, "flicker", 0.2).clamp(0.0, 1.0),
-                num(p, "lifetime", 5.0).max(0.1),
+                0.0,
             ];
             u.c0 = color4(p, "color", "#FF5A1F");
             u.c1 = color4(p, "color2", "#FFC94D");
@@ -1054,10 +1179,10 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 num(p, "direction", 90.0).to_radians(),
             ];
             u.p1 = [
-                num(p, "count", 14.0).clamp(1.0, 64.0),
+                num(p, "flicker", 0.0).clamp(0.0, 1.0),
                 num(p, "turbulence", 40.0),
                 num(p, "wind", 0.0),
-                num(p, "lifetime", 14.0).max(0.1),
+                0.0,
             ];
             u.c0 = color4(p, "color", "#D9DFE6");
             u.c1 = color4(p, "color2", "#B4BECA");
@@ -1076,12 +1201,7 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
                 num(p, "flicker", 0.2).clamp(0.0, 1.0),
                 num(p, "direction", 0.0).to_radians(),
             ];
-            u.p2 = [
-                num(p, "wind", 0.0),
-                num(p, "lifetime", 8.0).max(0.1),
-                0.0,
-                0.0,
-            ];
+            u.p2 = [num(p, "wind", 0.0), 0.0, 0.0, 0.0];
             u.c0 = color4(p, "color", "#FFC27A");
             u.c1 = color4(p, "color2", "#7FD0FF");
         }
@@ -1096,21 +1216,11 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
             u.p1 = [
                 num(p, "turbulence", 20.0),
                 num(p, "wind", 10.0),
-                num(p, "gravity", 0.0),
+                0.0,
                 num(p, "flicker", 0.4).clamp(0.0, 1.0),
             ];
-            u.p2 = [
-                0.0,
-                num(p, "direction", 0.0).to_radians(),
-                num(p, "spread", 30.0).to_radians(),
-                num(p, "lifetime", 7.0).max(0.1),
-            ];
-            u.p3 = [
-                num(p, "originX", 0.5),
-                num(p, "originY", 0.95),
-                num(p, "trail", 0.0).max(0.0),
-                num(p, "softness", 0.5).clamp(0.0, 1.0),
-            ];
+            u.p2 = [0.0, num(p, "direction", 0.0).to_radians(), 0.0, 0.0];
+            u.p3 = [0.0, 0.0, 0.0, num(p, "softness", 0.5).clamp(0.0, 1.0)];
             u.c0 = color4(p, "color", "#FFD36B");
             u.c1 = color4(p, "color2", "#FF4A12");
         }
@@ -1142,6 +1252,20 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
             ];
             u.c0 = color4(p, "color", "#FFF6D0");
             u.c1 = color4(p, "color2", "#FF7A1A");
+            let emitter = match string(p, "emitter", "point") {
+                "area" => 1.0,
+                "bottom" => 2.0,
+                "top" => 3.0,
+                "left" => 4.0,
+                "right" => 5.0,
+                _ => 0.0,
+            };
+            u.c2 = [
+                emitter,
+                on_off(p, "prewarm", true),
+                num(p, "loop", 0.0),
+                0.0,
+            ];
         }
 
         // ---- Generate (remaining CPU particle generators) ----
@@ -1323,6 +1447,7 @@ pub fn render_particles_rgba(
     let origin_x = num(params, "originX", 0.5);
     let origin_y = num(params, "originY", 0.5);
     let prewarm = boolean(params, "prewarm", true);
+    let loop_s = num(params, "loop", 0.0);
     let seed = (num(params, "seed", 1.0) as u32).wrapping_add(0x9E37_79B9);
     let c1 = color4(params, "color", "#FFD36B");
     let c2 = color4(params, "color2", "#FF4A12");
@@ -1339,7 +1464,11 @@ pub fn render_particles_rgba(
     for _ in 0..count {
         let phase = rng.next_f64() as f32;
         let life_var = 0.65 + 0.7 * rng.next_f64() as f32;
-        let p_life = (lifetime * life_var).max(0.1);
+        let mut p_life = (lifetime * life_var).max(0.1);
+        if loop_s > 0.0 {
+            // Whole lives fit the loop, so the picture repeats exactly.
+            p_life = loop_s / (loop_s / p_life).round().max(1.0);
+        }
         let age_raw = if prewarm {
             (t + phase * p_life).rem_euclid(p_life)
         } else {
@@ -1516,3 +1645,7 @@ fn blend_premul_pixel(buf: &mut [u8], idx: usize, col: [f32; 3], a: f32) {
     buf[idx + 2] = (nb * 255.0).round() as u8;
     buf[idx + 3] = (na * 255.0).round() as u8;
 }
+
+#[cfg(test)]
+#[path = "effects_gpu_tests.rs"]
+mod tests;
