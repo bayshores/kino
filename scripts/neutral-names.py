@@ -7,10 +7,10 @@ so the list does not mention them either. "allowed" there names the files that m
 word in a person's request or a video's title, with the reason.
 
 Titles: a pull request becomes one commit on main, so its title is at most 72 characters, plain, and
-free of those names. No commit message credits an AI.
+free of those names.
 
   python3 scripts/neutral-names.py               check the files
-  python3 scripts/neutral-names.py --event       check the titles and commits of a GitHub Actions run
+  python3 scripts/neutral-names.py --event       check the titles of a GitHub Actions run
   python3 scripts/neutral-names.py --add "Name"  put a name on the list
 """
 import functools
@@ -32,8 +32,6 @@ WORD = re.compile(r"[a-z0-9]+")
 LONGEST_NAME = 3  # words
 TITLE_LIMIT = 72
 PULL_NUMBER = re.compile(r" \(#\d+\)$")
-AI = r"(?:claude|anthropic|codex|openai|copilot|gemini)"
-AI_CREDIT = re.compile(rf"(?im)^.*(?:co-authored-by:.*\b{AI}\b|generated with .*{AI}).*$")
 
 
 @functools.lru_cache(maxsize=1_000_000)
@@ -91,29 +89,22 @@ def title_problems(title, names):
 
 
 def github(path, pick):
-    asked = ["gh", "api", "--paginate", path, "--jq", pick]
+    asked = ["gh", "api", path, "--jq", pick]
     return subprocess.run(asked, capture_output=True, text=True, check=True).stdout
 
 
-def ai_credits(message):
-    """Lines that name an AI as an author: a squash copies them from the commits onto main."""
-    lines = AI_CREDIT.findall(message)
-    return [f'"{line.strip()}": remove this line from the commit message' for line in lines]
-
-
 def event_problems(names):
-    """The pull request's title as it is now and its commits, or the commits pushed to main."""
+    """The pull request's title as it is now, or the titles of the commits pushed to main."""
     event = json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     if pull := event.get("pull_request"):
         where = f"repos/{os.environ['GITHUB_REPOSITORY']}/pulls/{pull['number']}"
         title = github(where, ".title").strip()
-        messages = github(f"{where}/commits", ".[].commit.message")
-        return title_problems(title, names) + ai_credits(messages)
+        return title_problems(title, names)
     messages = [commit["message"] for commit in event.get("commits", [])]
     return [
         problem
         for message in messages
-        for problem in title_problems(message.splitlines()[0], names) + ai_credits(message)
+        for problem in title_problems(message.splitlines()[0], names)
     ]
 
 
@@ -127,8 +118,6 @@ def self_test():
     assert not title_problems("Songs split into parts (#12)", names)
     assert title_problems("x" * 73, names) and title_problems("Merge branch 'main'", names)
     assert title_problems("Copy Blue Heron's menu", names)
-    assert ai_credits("Fix\n\nCo-authored-by: Claude Opus <a@b.c>")
-    assert not ai_credits("Fix the codex login\n\nCo-authored-by: Ada <a@b.c>")
 
 
 def main():
