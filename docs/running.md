@@ -96,3 +96,7 @@ once with `xcrun notarytool store-credentials kino` (override with `--notary-pro
 `--skip-notarize` to stop after signing. The version is read from the root `Cargo.toml`. To test
 an update locally, serve the zip and feed from a local folder and launch with
 `KINO_UPDATE_FEED=<feed url>`.
+
+Publishing a release on GitHub also starts `.github/workflows/linux-release.yml`: about 15 minutes
+later it adds `kino-<version>-linux-x86_64.tar.gz` and its `.sha256`, which `scripts/install.sh`
+downloads. For a release that lacks them: `gh workflow run linux-release.yml -f tag=v<version>`.

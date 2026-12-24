@@ -1,0 +1,91 @@
+# Builds the Linux download on the oldest Ubuntu machine GitHub offers and installs it there.
+# When a release is published, the archive and its checksum are added to that release.
+# A pull request that changes these files builds and installs, and uploads nothing.
+name: Linux download
+
+on:
+  release:
+    types: [published]
+  # By hand, to add the files to a release that lacks them.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release to add the files to, such as v0.2.3
+        required: true
+  pull_request:
+    paths:
+      - .github/workflows/linux-release.yml
+      - scripts/install.sh
+      - scripts/package-linux.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-release-${{ github.event.release.tag_name || inputs.tag || github.event.pull_request.number }}
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build:
+    name: Linux download
+    # The program needs the C library (glibc) of this machine or a newer one: 2.35.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag || github.sha }}
+
+      - name: Install ALSA headers
+        run: |
+          apt() { sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 "$@"; }
+          apt update
+          apt install -y --no-install-recommends libasound2-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the archive
+        run: ./scripts/package-linux.sh
+
+      - name: Install it and run it
+        run: |
+          archive=$(ls target/release-files/*-linux-x86_64.tar.gz)
+          export HOME="$RUNNER_TEMP/person"
+          mkdir -p "$HOME"
+          sh scripts/install.sh --archive "$archive"
+          "$HOME/.local/bin/kino" --version
+          test -f "$HOME/.local/share/kino/resources/skills/kino/SKILL.md"
+
+      - name: Check that the version is the release's
+        if: env.TAG != ''
+        run: test -f "target/release-files/kino-${TAG#v}-linux-x86_64.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-download
+          path: target/release-files/*-linux-x86_64.tar.gz*
+          if-no-files-found: error
+          retention-days: 5
+
+  # Apart from the build, so only this job may write to the repository.
+  upload:
+    name: Add to the release
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-download
+
+      - name: Upload both files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$TAG" ./*-linux-x86_64.tar.gz ./*-linux-x86_64.tar.gz.sha256 --clobber
