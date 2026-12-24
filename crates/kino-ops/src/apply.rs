@@ -6,6 +6,7 @@ use kino_anim::{
     StaggerItem, StaggerOrder, StaggerPart, animation_playback_length, animation_tree_entries,
     box_style_patch, create_component_instance, stagger_plan,
 };
+use kino_audio_plan::common::{BED_SECONDS, TAIL_FADE, make_volume_anim};
 use kino_geom::{
     BoundingBox, best_contrast_fill, cover_box, frame_scale, parse_css_color,
     place_without_overlap, safe_area, seeded_style_for_project,
@@ -598,6 +599,44 @@ fn carry_volume(before: &Layer, layer: &mut Layer) -> Vec<Value> {
     changed
 }
 
+/// Where the fade at the end of a bed starts and how long it is; none on a short sound.
+fn tail_fade_place(layer: &Layer, scene_duration: f64) -> Option<(f64, f64)> {
+    let start = layer.media_start.max(0.0);
+    let span = if layer.media_duration > 0.0 {
+        layer.media_duration
+    } else if layer.media_source_duration > 0.0 {
+        (layer.media_source_duration - layer.media_offset.max(0.0)).max(0.0)
+    } else {
+        (scene_duration - start).max(0.0)
+    };
+    let end = (start + span + layer.audio_trail_s.max(0.0)).min(scene_duration);
+    let fade = ((end - start) * 0.1).clamp(0.15, 0.25);
+    (end - start >= BED_SECONDS).then_some((end - fade, fade))
+}
+
+/// Moves a bed's own end fade from where it `was` to the bed's end now, after its place, length,
+/// file or scene changed, so what is longer now is not silent. A fade somebody moved stays.
+fn carry_tail_fade(was: Option<(f64, f64)>, layer: &mut Layer, scene_duration: f64) {
+    if layer.layer_type != LayerType::Audio {
+        return;
+    }
+    let now = tail_fade_place(layer, scene_duration);
+    if was == now {
+        return;
+    }
+    layer.animations.retain_mut(|anim| {
+        let Animation::Custom(tail) = anim else {
+            return true;
+        };
+        let its_own = tail.name == TAIL_FADE
+            && was.is_some_and(|(start, _)| (tail.start - start).abs() < 0.01);
+        if let (true, Some((start, fade))) = (its_own, now) {
+            (tail.start, tail.duration) = (start, fade);
+        }
+        !its_own || now.is_some()
+    });
+}
+
 fn carry_presets(
     before: &Layer,
     layer: &mut Layer,
@@ -947,25 +986,9 @@ fn apply_smart_add_layer_defaults(
                 && !added.src.is_empty()
                 && added.volume >= 0.08 =>
         {
-            let start = added.media_start.max(0.0);
-            let span = if added.media_duration > 0.0 {
-                added.media_duration
-            } else if added.media_source_duration > 0.0 {
-                (added.media_source_duration - added.media_offset.max(0.0)).max(0.0)
-            } else {
-                (scene.duration - start).max(0.0)
-            };
-            let end = (start + span + added.audio_trail_s.max(0.0)).min(scene.duration);
-            if end - start >= kino_audio_plan::common::BED_SECONDS && end > 0.3 {
-                let fade = ((end - start) * 0.1).clamp(0.15, 0.25);
-                let mut tail = kino_audio_plan::common::make_volume_anim(
-                    "Auto tail fade",
-                    (end - fade).max(start),
-                    fade,
-                    "ease-out",
-                    added.volume,
-                    0.0,
-                );
+            if let Some((start, fade)) = tail_fade_place(added, scene.duration) {
+                let mut tail =
+                    make_volume_anim(TAIL_FADE, start, fade, "ease-out", added.volume, 0.0);
                 // Volume moves added later may have the song low or silent by then: the fade
                 // starts from the level it has there, never back up from full.
                 if let Animation::Custom(tail) = &mut tail {
@@ -1324,6 +1347,10 @@ fn apply_single_operation(
             {
                 let fps = document.fps.map(|f| f.as_f64()).unwrap_or(30.0);
                 let anims = follow_scene_length(&mut updated, prev_scene.duration, fps);
+                for layer in &mut updated.layers {
+                    let was = tail_fade_place(layer, prev_scene.duration);
+                    carry_tail_fade(was, layer, updated.duration);
+                }
                 if !anims.is_empty() {
                     reports.push(OperationReport {
                         operation_index: Some(op_index),
@@ -1853,6 +1880,8 @@ fn apply_single_operation(
                     moved_reports.extend(carry_presets(before, layer, Some(&doc_snap), ctx.fonts));
                     if !sets_anims {
                         moved_reports.extend(carry_volume(before, layer));
+                        let dur = doc_snap.scenes[scene_idx].duration;
+                        carry_tail_fade(tail_fade_place(before, dur), layer, dur);
                     }
                 }
             }
@@ -2021,12 +2050,14 @@ fn apply_single_operation(
             let layer = &document.scenes[scene_idx].layers[layer_idx];
             let prev_media =
                 media_id_from_source(&layer.src).and_then(|id| ctx.media_by_id.get(&id));
-            let replacement = layer_with_replacement_media(
-                layer,
-                media,
-                prev_media,
-                document.scenes[scene_idx].duration,
-            )?;
+            let scene_dur = document.scenes[scene_idx].duration;
+            let mut replacement =
+                layer_with_replacement_media(layer, media, prev_media, scene_dur)?;
+            carry_tail_fade(
+                tail_fade_place(layer, scene_dur),
+                &mut replacement,
+                scene_dur,
+            );
             assert_replacement_keeps_overrides(document, layer, &replacement)?;
             document.scenes[scene_idx].layers[layer_idx] = replacement;
             return Ok(());
@@ -2213,7 +2244,9 @@ fn apply_single_operation(
             }
 
             let doc_snap = document.clone();
+            let scene_dur = document.scenes[scene_idx].duration;
             if !raw_props.contains_key("animations") {
+                carry_tail_fade(tail_fade_place(&before, scene_dur), &mut next, scene_dur);
                 let mut moved = carry_presets(&before, &mut next, Some(&doc_snap), ctx.fonts);
                 moved.extend(carry_volume(&before, &mut next));
                 if !moved.is_empty() {
@@ -2226,7 +2259,6 @@ fn apply_single_operation(
                 }
             }
 
-            let scene_dur = document.scenes[scene_idx].duration;
             if let Some(prob) = animation_list_problem(&next, &before.animations, scene_dur) {
                 return Err(OpsError::Operation(prob));
             }

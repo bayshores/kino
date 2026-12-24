@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::AudioPlanError;
 use crate::beats::{BeatAnalysis, CONFIDENT, SongSection, bar_grid, bar_index_at, bar_of};
 use crate::common::{
-    RemoveCuesFilter, anim_duration, anim_touches_volume, audible_ranges, churn_run,
+    RemoveCuesFilter, TAIL_FADE, anim_duration, anim_touches_volume, audible_ranges, churn_run,
     fit_music_head, is_effect, is_music_layer, layer_enabled, make_cue, make_lowpass_anim,
     make_speed_anim, make_volume_anim, median_f64, new_id, round1, round2, round3, set_anim_id,
     set_fit_music_head, shown_with_groups, split_media_layer_in_place, with_cues,
@@ -3906,7 +3906,7 @@ pub fn hit_after_silence(scene: &Scene, songs: &[&Layer]) -> Option<(f64, f64)> 
     // The fade every new song gets starts at its full level: over a silent end it is a blip.
     let blip = songs.iter().any(|song| {
         (song.animations.iter())
-            .any(|a| a.name() == "Auto tail fade" && (a.start() - hit).abs() <= 2.0 * STEP)
+            .any(|a| a.name() == TAIL_FADE && (a.start() - hit).abs() <= 2.0 * STEP)
     });
     if blip || hit_end - hit > LAST_HIT_MAX || scene.duration - hit_end > LAST_HIT_MAX {
         return None;

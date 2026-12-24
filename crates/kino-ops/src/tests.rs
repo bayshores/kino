@@ -2805,6 +2805,52 @@ fn add_and_update_layer_wire_jl_cut_audio_fx_and_auto_tail_fade() {
         );
     }
 
+    // The fade stays at the end when the bed's length, its scene's length or its file changes. One
+    // that was moved by hand stays there.
+    let fades = |doc: &Document| -> Vec<(f64, f64)> {
+        let layers = &doc.scenes[0].layers;
+        let bed = layers.iter().find(|l| l.id == "bgm").expect("the bed");
+        let end = |t: &TimedAnimation| (t.start, t.start + t.duration);
+        let custom = bed.animations.iter().filter_map(|a| match a {
+            Animation::Custom(t) => Some(end(t)),
+            _ => None,
+        });
+        custom.collect()
+    };
+    let file = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.mp3";
+    let song = json!({ "id": file, "src": format!("/api/media/{file}"), "mime": "audio/mpeg",
+        "duration": 6.0 });
+    let song: UploadedMediaRecord = serde_json::from_value(song).expect("a file");
+    let mut files = OperationContext::default();
+    files.media_by_id.insert(song.id.clone(), song);
+    let after = |doc: &Document, op: serde_json::Value| {
+        let done = apply_operations(doc, &[op], &files);
+        done.expect("a change to the bed").document
+    };
+    let bed = |props: serde_json::Value| json!({ "type": "update_layer", "sceneId": "s1", "layerId": "bgm", "properties": props });
+    let short = after(&res.document, bed(json!({ "mediaDuration": 5.0 })));
+    assert_eq!(fades(&short), [(4.75, 5.0)]);
+    let long = after(&short, bed(json!({ "mediaDuration": 7.0 })));
+    assert_eq!(fades(&long), [(6.75, 7.0)]);
+    let swap = json!({ "type": "replace_media", "sceneId": "s1", "layerId": "bgm",
+        "mediaId": file });
+    assert_eq!(fades(&after(&long, swap)), [(5.75, 6.0)]);
+    let cut = json!({ "type": "update_scene", "sceneId": "s1", "properties": { "duration": 6.5 } });
+    let cut = after(&long, cut);
+    assert_eq!(fades(&cut), [(6.25, 6.5)]);
+    let back =
+        json!({ "type": "update_scene", "sceneId": "s1", "properties": { "duration": 9.0 } });
+    assert_eq!(fades(&after(&cut, back)), [(6.75, 7.0)]);
+    let mut moved = long.clone();
+    let its = moved.scenes[0].layers.iter_mut().find(|l| l.id == "bgm");
+    if let Some(Animation::Custom(t)) = its.and_then(|l| l.animations.first_mut()) {
+        t.start = 5.0;
+    }
+    assert_eq!(
+        fades(&after(&moved, bed(json!({ "mediaDuration": 8.0 })))),
+        [(5.0, 5.25)]
+    );
+
     // 2. update_layer modifies J/L-cut and clears audioFx with null.
     let upd = apply_operations(
         &res.document,

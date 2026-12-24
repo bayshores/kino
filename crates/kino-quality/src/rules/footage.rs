@@ -112,13 +112,19 @@ pub fn check_soft_upscale(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<Findi
         let Some(src) = item.src.as_deref() else {
             continue;
         };
-        let Some(size) = ctx.media_sizes.get(src) else {
+        let Some(mut size) = ctx.media_sizes.get(src).copied() else {
             continue;
         };
+        let layer = view.layer_of(&item.id);
+        // A vector picture is drawn at its layer's own size, whatever size its file names: only
+        // what scales it up from there makes it soft.
+        if let Some(layer) = layer.filter(|_| src.ends_with(".svg")) {
+            (size.width, size.height) = (layer.width, layer.height);
+        }
         if size.width <= 0.0 || size.height <= 0.0 {
             continue;
         }
-        let fit = object_fit_of(view.layer_of(&item.id));
+        let fit = object_fit_of(layer);
         let mut worst = 0.0_f64;
         let mut worst_idx = 0usize;
         // A flash cut, or what the camera flies past, is large for a moment nobody can study: only

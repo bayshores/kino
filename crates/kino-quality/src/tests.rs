@@ -1738,6 +1738,26 @@ fn data_rules_and_auto_fix_op_generation() {
         report.findings.len()
     };
     assert_eq!((soft_for(0.086), soft_for(1.0)), (0, 1));
+    // A vector picture is drawn at its layer's size: soft only when scaled up from there.
+    let mut vector = |scale: f64| {
+        let mut logo = layer("logo", "logo", 1000.0, 0.0);
+        logo.src = "/api/media/logo.svg".to_string();
+        (logo.scale_x, logo.scale_y) = (scale, scale);
+        scene_up.layers = vec![logo];
+        let size = ctx_up.media_sizes["/api/media/small.png"];
+        ctx_up
+            .media_sizes
+            .insert("/api/media/logo.svg".into(), size);
+        let options = CheckOptions {
+            codes: Some(vec!["soft_upscale".to_string()]),
+            ..CheckOptions::data_only()
+        };
+        let mut film = doc.clone();
+        film.scenes = vec![scene_up.clone()];
+        let report = check_scene(&film, &scene_up, &options, &ctx_up).unwrap();
+        report.findings.len()
+    };
+    assert_eq!((vector(1.0), vector(3.0)), (0, 1));
     doc.scenes = vec![scene.clone()];
 
     assert!(
