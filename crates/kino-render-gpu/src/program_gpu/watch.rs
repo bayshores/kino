@@ -224,7 +224,14 @@ mod tests {
     use super::*;
     use crate::gpu_context::{GpuContext, RenderTarget};
 
-    /// Sends one pass that clears a picture, or only takes its place.
+    const FILL: &str = "
+        @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+            return vec4f(f32(i % 2u) * 4.0 - 1.0, f32(i / 2u) * 4.0 - 1.0, 0.0, 1.0);
+        }
+        @fragment fn fs() -> @location(0) vec4f { return vec4f(1.0); }";
+
+    /// Sends one pass that fills a picture, or only takes its place. It has to draw: some GPUs
+    /// write no end for a pass that only clears.
     fn pass(ctx: &GpuContext, watch: &mut Watch, effect: &str, runs: bool) {
         let slot = watch.slot(("layer", "Card"), effect, false);
         if !runs {
@@ -233,7 +240,37 @@ mod tests {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let to = RenderTarget::new(&ctx.device, 64, 64, format, "test");
         let mut enc = ctx.device.create_command_encoder(&Default::default());
-        drop(super::super::color_pass(&mut enc, &to.view, slot.as_ref()));
+        let module = ctx
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(FILL.into()),
+            });
+        let pipe = (ctx.device).create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(format.into())],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let mut drawn = super::super::color_pass(&mut enc, &to.view, slot.as_ref());
+        drawn.set_pipeline(&pipe);
+        drawn.draw(0..3, 0..1);
+        drop(drawn);
         ctx.queue.submit(Some(enc.finish()));
     }
 
