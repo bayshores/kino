@@ -8,7 +8,11 @@ and commands for people: [README.md](README.md). Which crate does what:
 
 ## Issues first
 
-GitHub issues are where people and agents see who is doing what. For every task, before any edit:
+GitHub issues are where people and agents see who is doing what. Until launch, #301 is the plan: when
+the person has not named a task, offer one from it that is free. When what they ask for is on its
+"Not before launch" list, say so once, then do what they decide.
+
+For every task, before any edit:
 
 1. Look: `gh issue list --state open --limit 100`, `gh pr list`, and the branches pushed lately
    (`git fetch`, then `git branch -r --sort=-committerdate`). Read each one that touches your task,
@@ -70,6 +74,10 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offsc
 - Every engine feature (editing, animation, import, export, templates, collaboration) stays
   reachable by agents through the ten tools and the `kino` CLI. People approve, hold, undo and
   leave notes in the dashboard; they do not edit by hand.
+- kino is a harness that an AI drives, so build tools that work in any situation, not a rule for one
+  clip or one kind of shot. The agent points, sees what the tool did, corrects it, and the
+  correction holds. When a case fails, give the agent a way to see and fix it before you add a
+  special rule, and try the change on at least two very different inputs.
 - A feature is done when a test shows the agent path and the rendered result, recorded in
   [COMPATIBILITY.md](COMPATIBILITY.md). A README line, a label or a unit test alone is not proof.
 - No accounts: no signup, login, profile or billing. Sharing uses capability links. OAuth only for
