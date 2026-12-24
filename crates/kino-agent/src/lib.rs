@@ -41,6 +41,7 @@ mod critique;
 mod cut_list;
 mod cutout_clear;
 mod cutout_drawn;
+mod cutout_follow;
 mod cutout_matte;
 mod cutout_mend;
 mod cutout_op;

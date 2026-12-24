@@ -77,6 +77,16 @@ const FIELDS: &[(&str, &str, &str)] = &[
 /// What agents do with a whole project: its action, the words they say for it, and the call.
 const CALLS: &[(&str, &str, &str)] = &[
     (
+        "point at it",
+        "select, cut out, isolate or recolor one person, thing or part of one (a face, hand, shirt, ball) in a video or photo by pointing at it",
+        r##"edit {"ops":[{"op":"cut_out","layer":"<clip>","points":[["<x%>","<y%>"]]}]}"##,
+    ),
+    (
+        "remove from footage",
+        "remove, erase, delete or hide a person or object from a video or photo and fill in the background behind it",
+        r##"edit {"ops":[{"op":"cut_out","layer":"<clip>","points":[["<x%>","<y%>"]],"output":"background"}]}"##,
+    ),
+    (
         "archive",
         "delete, remove or trash a project: it can be restored",
         r#"project {"action":"archive","id":"<id>"}"#,
@@ -411,6 +421,9 @@ mod tests {
             ("shadow", "presets shadow"),
             ("slow motion", "field mediaSpeed"),
             ("quieter music", "field volume"),
+            ("select one person in a group", "call point at it"),
+            ("recolor a shirt", "call point at it"),
+            ("remove a person from a video", "call remove from footage"),
         ] {
             let found = answer(search, None);
             assert!(found.text.contains(wanted), "{search}: {}", found.text);

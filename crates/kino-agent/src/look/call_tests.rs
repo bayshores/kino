@@ -942,4 +942,23 @@ async fn look_fields_body() {
         assert!((times[0] - from).abs() < 2.0, "{times:?}");
         assert!((times[times.len() - 1] - to).abs() < 2.0, "{times:?}");
     }
+    // What to point at is read from the clip itself, large, in % of its own picture.
+    let src = first["src"].clone();
+    edit(
+        json!({ "op": "add_layer", "layerType": "video", "name": "pointed at",
+        "properties": { "src": src, "width": 320, "height": 180, "mediaOffset": 1 } }),
+    )
+    .await
+    .expect("add the clip");
+    let close =
+        json!({ "mode": "source", "layer": "pointed at", "t": 1, "crop": [50, 20, 10, 10] });
+    let close = look(close).await.expect("a close-up");
+    assert_eq!(close.data["fileTime"], 2.0);
+    assert!(close.text.contains("x 50-60%, y 20-30%"), "{}", close.text);
+    let outside = json!({ "mode": "source", "layer": "pointed at", "crop": [95, 20, 10, 10] });
+    let outside = look(outside).await.unwrap_err();
+    assert!(
+        outside.to_string().contains("in % of the clip"),
+        "{outside}"
+    );
 }

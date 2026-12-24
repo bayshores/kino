@@ -70,7 +70,8 @@ All eight first-party Swift helpers live in `crates/kino-platform/swift/` and ar
 - **`kino-voice`** ([kino-voice.swift](../crates/kino-platform/swift/kino-voice.swift)): Apple
   `AUSoundIsolation` audio unit (macOS 13+) for the `apple` voice isolation engine.
 - **`kino-cutout`** ([kino-cutout.swift](../crates/kino-platform/swift/kino-cutout.swift)): Apple
-  Vision subject/person mask generation and object tracking (`cut_out`, `track`).
+  Vision subject/person mask generation and object tracking (`cut_out`, `track`), and following
+  what was pointed at with EdgeTAM (macOS 15+).
 - **`kino-dock-tile`** ([kino-dock-tile.swift](../crates/kino-platform/swift/kino-dock-tile.swift)):
   Dock plug-in in `Contents/PlugIns` that shows the picked app icon while kino is closed.
 - **`kino-measure`** ([kino-measure.swift](../crates/kino-platform/swift/kino-measure.swift)):
@@ -135,3 +136,7 @@ People add and remove these models as **mods** in Settings > Mods, agents with
   other computers split the rough way. It was trained on MUSDB18-HQ, a set of songs for research;
   whether that limits commercial use is an open question there. Set `KINO_STEMS_DOWNLOAD=0` to skip
   downloading.
+- **EdgeTAM** (`facebookresearch/EdgeTAM`, Apache-2.0) from the community's Core ML build
+  `AhmadYarAI/EdgeTAM-CoreML-Video` (Apache-2.0, 55 MB), downloaded once on first use into
+  `<data>/models/edgetam` to follow what `cut_out {points}` points at. Set `KINO_FOLLOW_DOWNLOAD=0`
+  to skip downloading.

@@ -71,7 +71,8 @@ Contents: Check · Looking · Review before final · Building in order
   motion reference.
 - `source {layer, t?}`: a video layer's whole source frame (default: mid-screen-time), a 10%
   grid, the crop dashed, subject boxes (`agent`: from `mark_subject`; `vision`: Mac only), the
-  result. Cropping: framing reference.
+  result. Cropping: framing reference. `crop:[x, y, w, h]` (% of the clip) shows that part of the
+  file large under the same grid: read there what `cut_out {points}` and `track {point}` take.
 - `source {pairs:true}`: up to 6 matching cuts between the project's videos, as a picture with codes for `match_cut` ([match-cuts](match-cuts.md)).
 - `board {page?}`: the storyboard, 4 shots a page (storyboard reference).
 - `heroes`: candidate moments; pick 3 by eye with `pick:[n,n,n]`.

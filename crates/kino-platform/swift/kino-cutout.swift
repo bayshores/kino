@@ -6,6 +6,7 @@
 //        kino-cutout --engines      (prints which engines this Mac has, as one JSON line)
 //        kino-cutout --version
 //        kino-cutout --track --width <w> --height <h> --box <x,y,w,h> [--level accurate|fast]
+//        kino-cutout --follow --models <folder> --spots <frame,x,y,add|drop,whole|part;...> --width <w> --height <h> [--others]
 //        kino-cutout --depth --model <mlpackage> --width <w> --height <h>
 //        kino-cutout --drawn --width <w> --height <h>
 //        kino-cutout --run --model <mlpackage>
@@ -54,6 +55,12 @@
 // only the instances an agent pointed at (cut_out points, backend/cutout/cutout.mjs).
 // People who touch are one instance to Vision; they get a label each here (splitPeople).
 //
+// --follow keeps what an agent pointed at, in every picture: each spot adds the thing under it or
+// takes it away, the whole of it (Vision's shape of it, when it has one) or only the piece there. A spot on
+// a later or earlier picture corrects the selection from there, both ways. EdgeTAM (Core ML models
+// kino fetched) follows it. All pictures are read before the first answer, which has the form of
+// --instances: label 1 is the selection, label 2 (with --others) whoever else is in the picture.
+//
 // Engines:
 //   subject  VNGenerateForegroundInstanceMaskRequest (macOS 14 and later): every salient object
 //            that stands out from the background (a person, an animal, a product, a cup), all
@@ -69,7 +76,7 @@ import CoreVideo
 import Foundation
 import Vision
 
-let version = "10"
+let version = "11"
 
 func fail(_ message: String, code: Int32 = 1) -> Never {
     FileHandle.standardError.write(Data("kino-cutout: \(message)\n".utf8))
@@ -89,9 +96,11 @@ if arguments == ["--version"] {
 if arguments == ["--engines"] {
     var subject = false
     if #available(macOS 14.0, *) { subject = true }
+    var follow = false
+    if #available(macOS 15.0, *) { follow = true }
     var person = false
     if #available(macOS 12.0, *) { person = true }
-    print("{\"version\":\"\(version)\",\"macOS\":\"\(osVersion())\",\"subject\":\(subject),\"person\":\(person),\"track\":true,\"stabilize\":true,\"pick\":true,\"depth\":true,\"run\":true}")
+    print("{\"version\":\"\(version)\",\"macOS\":\"\(osVersion())\",\"subject\":\(subject),\"person\":\(person),\"track\":true,\"stabilize\":true,\"pick\":true,\"depth\":true,\"run\":true,\"follow\":\(follow)}")
     exit(0)
 }
 
@@ -520,6 +529,32 @@ let strongest = UnsafeMutablePointer<UInt8>.allocate(capacity: matteBytes)
 let strongestScratch = UnsafeMutablePointer<UInt8>.allocate(capacity: matteBytes)
 setvbuf(stdout, nil, _IOFBF, 1 << 20)
 
+/// What is remembered from picture to picture about who stands where: the people of the last one,
+/// how long a split has been held, and the picture itself, very small.
+struct People {
+    var before = [UInt8](), held = 0
+    private var seen = [Int]()
+
+    /// Forgets everyone when the picture is another shot: nobody in it stood anywhere before. (In
+    /// filmed clips one picture differed from the next by at most 9; at cuts, by 12 and more.)
+    mutating func look(_ now: [Int]) {
+        let change = zip(now, seen).reduce(0) { $0 + abs($1.0 - $1.1) } / now.count
+        if change >= 12 { (before, held) = ([], 0) }
+        seen = now
+    }
+}
+
+/// The picture's green, 24 a side.
+func tiny(_ picture: UnsafePointer<UInt8>) -> [Int] {
+    let side = 24
+    return (0..<side * side).map { cell in
+        let left = cell % side * width / side, top = cell / side * height / side
+        var sum = 0
+        for k in 0..<64 { sum += Int(picture[((top + k / 8 * height / side / 8) * width + left + k % 8 * width / side / 8) * 4 + 1]) }
+        return sum / 64
+    }
+}
+
 /// Vision gives people who touch one subject label. This splits each label that holds several
 /// people into one label per person. The people are looked for in a crop around the label, because
 /// small people are not told apart in the whole picture. A label with one person or none stays.
@@ -528,7 +563,7 @@ setvbuf(stdout, nil, _IOFBF, 1 << 20)
 /// people of the last frame: a frame that does not show the same ones takes their places from it,
 /// for at most `patience` frames in a row, so someone who really comes or goes is taken up then.
 @available(macOS 14.0, *)
-func splitPeople(_ picture: UnsafePointer<UInt8>, _ labels: UnsafeMutablePointer<UInt8>, before: inout [UInt8], held: inout Int) {
+func splitPeople(_ picture: UnsafePointer<UInt8>, _ labels: UnsafeMutablePointer<UInt8>, _ people: inout People) {
     let patience = 15
     var boxes = [UInt8: (x0: Int, y0: Int, x1: Int, y1: Int)]()
     for y in 0..<height {
@@ -539,6 +574,7 @@ func splitPeople(_ picture: UnsafePointer<UInt8>, _ labels: UnsafeMutablePointer
     }
     // A frame where Vision finds nothing keeps the people of the one before.
     if boxes.isEmpty { return }
+    people.look(tiny(picture))
     var next = Int(boxes.keys.max()!) + 1, unsteady = false
     for (label, b) in boxes.sorted(by: { $0.key < $1.key }) {
         let pad = max(b.x1 - b.x0, b.y1 - b.y0) / 4 + 8
@@ -546,14 +582,14 @@ func splitPeople(_ picture: UnsafePointer<UInt8>, _ labels: UnsafeMutablePointer
         let w = min(width, b.x1 + pad + 1) - left, h = min(height, b.y1 + pad + 1) - top
         var owners = peopleIn(picture, labels, label, left, top, w, h)
         var earlier = [UInt8](repeating: 0, count: w * h)
-        if !before.isEmpty {
+        if !people.before.isEmpty {
             for y in 0..<h {
-                for x in 0..<w where labels[(top + y) * width + left + x] == label { earlier[y * w + x] = before[(top + y) * width + left + x] }
+                for x in 0..<w where labels[(top + y) * width + left + x] == label { earlier[y * w + x] = people.before[(top + y) * width + left + x] }
             }
         }
         if !samePeople(owners, earlier) {
             unsteady = true
-            if held < patience {
+            if people.held < patience {
                 owners = earlier
                 spread(&owners, over: labels, label, left, top, w, h)
             }
@@ -570,8 +606,8 @@ func splitPeople(_ picture: UnsafePointer<UInt8>, _ labels: UnsafeMutablePointer
             }
         }
     }
-    held = unsteady && held < patience ? held + 1 : 0
-    before = Array(UnsafeBufferPointer(start: labels, count: matteBytes))
+    people.held = unsteady && people.held < patience ? people.held + 1 : 0
+    people.before = Array(UnsafeBufferPointer(start: labels, count: matteBytes))
 }
 
 /// Whether `now` shows the people of `earlier`, one for one. True when there were not several
@@ -723,38 +759,395 @@ if tracking {
     exit(0)
 }
 
+/// Vision's subjects of one picture, as `matte`, and with `instances` which one each pixel of it
+/// belongs to, as `labels`. `people` is kept from picture to picture.
+@available(macOS 14.0, *)
+func findSubjects(_ picture: UnsafePointer<UInt8>, instances: Bool, _ people: inout People) {
+    let request = VNGenerateForegroundInstanceMaskRequest()
+    let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer(from: picture), options: [:])
+    if instances { memset(labels, 0, matteBytes) }
+    do {
+        try handler.perform([request])
+        guard let found = request.results?.first, !found.allInstances.isEmpty else { memset(matte, 0, matteBytes); return }
+        let scaled = try found.generateScaledMaskForImage(forInstances: found.allInstances, from: handler)
+        copyMatte(scaled, into: matte)
+        if !instances { return }
+        // Each pixel takes the instance whose own soft mask is strongest there.
+        memset(strongest, 0, matteBytes)
+        for (order, instance) in found.allInstances.sorted().prefix(255).enumerated() {
+            let one = try found.generateScaledMaskForImage(forInstances: IndexSet(integer: instance), from: handler)
+            copyMatte(one, into: strongestScratch)
+            for i in 0..<matteBytes where strongestScratch[i] > strongest[i] {
+                strongest[i] = strongestScratch[i]; labels[i] = UInt8(order + 1)
+            }
+        }
+        splitPeople(picture, labels, &people)
+    } catch {
+        fail("Vision could not find the subject: \(error.localizedDescription)")
+    }
+}
+
+// --- Following what was pointed at (--follow) ---------------------------------------------------
+
+/// One spot an agent pointed at: a frame, a place in pixels, whether it adds or takes away, and
+/// whether it means only the piece under it or the whole thing.
+struct Spot { let frame: Int, x: Int, y: Int, add: Bool, part: Bool }
+
+/// What the model remembers of one frame.
+struct Remembered { let features: [Float16], places: [Float16], pointer: [Float16] }
+
+/// A mask as the model gives it: values over 0 are the selection (`low` 256 and `high` 1024 a side).
+struct Logits { var low: [Float16], high: [Float16], pointer: [Float16], seen: Bool }
+
+/// Follows one selection through the frames with EdgeTAM (four Core ML models). It looks at a part
+/// of the picture (`region`), so a small thing is seen large. `known` are the frames someone
+/// pointed at: every other frame is worked out from them and from the frames just before it.
+@available(macOS 15.0, *)
+final class Follower {
+    static let low = 256, high = 1024, recent = 6, slots = 7, latents = 512, depth = 64, pointers = 16
+    private let encoder: MLModel, initializer: MLModel, remember: MLModel, propagator: MLModel
+    private let frames: UnsafePointer<UInt8>, width: Int, height: Int
+    private let square: CVPixelBuffer
+    private var times = [Float16]()
+    var region = CGRect.zero
+    var known = [Int: Remembered]()
+
+    init(_ folder: String, _ frames: UnsafePointer<UInt8>, _ width: Int, _ height: Int) {
+        let settings = MLModelConfiguration()
+        settings.computeUnits = .cpuAndGPU
+        func open(_ name: String) -> MLModel {
+            let source = URL(fileURLWithPath: folder).appendingPathComponent("EdgeTAMVideo\(name).mlpackage")
+            let compiled = source.deletingPathExtension().appendingPathExtension("mlmodelc")
+            do {
+                if let ready = try? MLModel(contentsOf: compiled, configuration: settings) { return ready }
+                let made = try MLModel.compileModel(at: source)
+                try? FileManager.default.removeItem(at: compiled)
+                do { try FileManager.default.moveItem(at: made, to: compiled) } catch { return try MLModel(contentsOf: made, configuration: settings) }
+                return try MLModel(contentsOf: compiled, configuration: settings)
+            } catch { fail("the model that follows a selection could not be opened: \(error.localizedDescription)") }
+        }
+        (encoder, initializer, remember, propagator) = (open("ImageEncoder"), open("Initializer"), open("MemoryEncoder"), open("Propagator"))
+        (self.frames, self.width, self.height) = (frames, width, height)
+        var made: CVPixelBuffer?
+        CVPixelBufferCreate(nil, Follower.high, Follower.high, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &made)
+        guard let square = made else { fail("could not make a picture buffer") }
+        self.square = square
+    }
+
+    private func answer(_ model: MLModel, _ inputs: [String: MLFeatureValue]) -> MLFeatureProvider {
+        do { return try model.prediction(from: MLDictionaryFeatureProvider(dictionary: inputs)) } catch {
+            fail("the model could not follow the selection: \(error.localizedDescription)")
+        }
+    }
+
+    /// The numbers of an answer in order, without the gaps the graphics chip leaves between rows.
+    private func numbers(_ answer: MLFeatureProvider, _ name: String) -> [Float16] {
+        guard let map = answer.featureValue(for: name)?.multiArrayValue, map.dataType == .float16 else { fail("the model gave no \(name)") }
+        let shape = map.shape.map(\.intValue), strides = map.strides.map(\.intValue), row = shape.last!
+        let from = map.dataPointer.assumingMemoryBound(to: Float16.self)
+        return [Float16](unsafeUninitializedCapacity: map.count) { to, count in
+            for r in 0..<(map.count / row) {
+                var left = r, offset = 0
+                for axis in (0..<shape.count - 1).reversed() { offset += left % shape[axis] * strides[axis]; left /= shape[axis] }
+                for i in 0..<row { to[r * row + i] = from[offset + i * strides.last!] }
+            }
+            count = map.count
+        }
+    }
+
+    private func input(_ shape: [Int], _ fill: (UnsafeMutablePointer<Float16>) -> Void) -> MLFeatureValue {
+        guard let map = try? MLMultiArray(shape: shape.map { NSNumber(value: $0) }, dataType: .float16) else { fail("no memory for the model") }
+        let to = map.dataPointer.assumingMemoryBound(to: Float16.self)
+        to.initialize(repeating: 0, count: map.count)
+        fill(to)
+        return MLFeatureValue(multiArray: map)
+    }
+
+    /// What the model sees in the region of a frame.
+    private func look(_ frame: Int) -> [String: MLFeatureValue] {
+        CVPixelBufferLockBaseAddress(square, [])
+        let start = frames + ((frame * height + Int(region.minY)) * width + Int(region.minX)) * 4
+        var from = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: start), height: vImagePixelCount(region.height), width: vImagePixelCount(region.width), rowBytes: width * 4)
+        var to = vImage_Buffer(data: CVPixelBufferGetBaseAddress(square)!, height: 1024, width: 1024, rowBytes: CVPixelBufferGetBytesPerRow(square))
+        vImageScale_ARGB8888(&from, &to, nil, vImage_Flags(kvImageHighQualityResampling))
+        CVPixelBufferUnlockBaseAddress(square, [])
+        let seen = answer(encoder, ["image": MLFeatureValue(pixelBuffer: square)])
+        return Dictionary(uniqueKeysWithValues: seen.featureNames.map { ($0, seen.featureValue(for: $0)!) })
+    }
+
+    /// Remembers a frame someone pointed at: `start` (what was followed up to there) with each
+    /// spot's piece added or taken away. `whole` gives the thing under a spot, when one is known.
+    func point(_ frame: Int, _ spots: [Spot], from start: Logits?, whole: (Spot) -> ((Int, Int) -> Bool)?) -> Logits {
+        let seen = look(frame), high = Follower.high, low = Follower.low
+        var all = start ?? Logits(low: [Float16](repeating: -10, count: low * low), high: [Float16](repeating: -10, count: high * high), pointer: [], seen: true)
+        var largest = -1
+        for spot in spots {
+            let place = input([1, 1, 2]) { to in
+                to[0] = Float16((CGFloat(spot.x) + 0.5 - region.minX) / region.width * 1024)
+                to[1] = Float16((CGFloat(spot.y) + 0.5 - region.minY) / region.height * 1024)
+            }
+            let label = try! MLMultiArray(shape: [1, 1], dataType: .int32)
+            label[0] = 1
+            let found = answer(initializer, ["initial_vision_features": seen["initial_vision_features"]!, "high_res_feature_0": seen["high_res_feature_0"]!,
+                                             "high_res_feature_1": seen["high_res_feature_1"]!, "point_coords": place, "point_labels": MLFeatureValue(multiArray: label)])
+            var piece = Logits(low: numbers(found, "low_res_mask"), high: numbers(found, "high_res_mask"), pointer: numbers(found, "object_pointer"), seen: true)
+            if !spot.part, let inside = whole(spot) {
+                func drawn(_ side: Int) -> [Float16] {
+                    (0..<side * side).map { i in
+                        let x = Int(region.minX + (CGFloat(i % side) + 0.5) / CGFloat(side) * region.width), y = Int(region.minY + (CGFloat(i / side) + 0.5) / CGFloat(side) * region.height)
+                        return inside(min(x, width - 1), min(y, height - 1)) ? 10 : -10
+                    }
+                }
+                let thing = drawn(low), chosen = all.low.reduce(0) { $0 + ($1 > 0 ? 1 : 0) }
+                // A thing that is most of the selection holds what is wanted too (two people Vision
+                // sees as one): only the piece under the spot is taken away then.
+                let shared = zip(thing, all.low).reduce(0) { $0 + ($1.0 > 0 && $1.1 > 0 ? 1 : 0) }
+                if spot.add || shared * 2 < chosen { (piece.low, piece.high) = (thing, drawn(high)) }
+            }
+            for i in all.low.indices { all.low[i] = spot.add ? max(all.low[i], piece.low[i]) : min(all.low[i], -piece.low[i]) }
+            for i in all.high.indices { all.high[i] = spot.add ? max(all.high[i], piece.high[i]) : min(all.high[i], -piece.high[i]) }
+            let area = piece.low.reduce(0) { $0 + ($1 > 0 ? 1 : 0) }
+            if start == nil, spot.add, area > largest { (largest, all.pointer) = (area, piece.pointer) }
+        }
+        let made = answer(remember, ["raw_vision_features": seen["raw_vision_features"]!, "object_score": input([1, 1]) { $0[0] = 10 },
+                                     "high_res_mask": input([1, 1, high, high]) { to in for (i, v) in all.high.enumerated() { to[i] = v } }])
+        times = numbers(made, "temporal_positions")
+        known[frame] = Remembered(features: numbers(made, "memory_features"), places: numbers(made, "memory_positions"), pointer: all.pointer)
+        return all
+    }
+
+    /// Follows from a known frame to `end` (`step` frames at a time, `end` always among them) and
+    /// hands on each frame's mask.
+    func follow(from start: Int, to end: Int, step: Int, _ found: (Int, Logits) -> Void) {
+        var recent = [Remembered](), frame = start
+        while frame != end {
+            frame += frame < end ? min(step, end - frame) : max(-step, end - frame)
+            autoreleasepool {
+                let mask = next(frame, start, &recent)
+                found(frame, mask)
+            }
+        }
+    }
+
+    private func next(_ frame: Int, _ start: Int, _ recent: inout [Remembered]) -> Logits {
+        let seen = look(frame), row = Follower.latents * Follower.depth
+        // The nearest known frames, the one this started from first; then the frames just passed.
+        let sure = known.keys.sorted { abs($0 - start) < abs($1 - start) }.prefix(4).map { known[$0]! }
+        let near = Array(recent.reversed())
+        let bank: [(Remembered, Int)] = sure.map { ($0, Follower.recent) } + near.prefix(Follower.slots - sure.count).enumerated().map { ($1, $0) }
+        let names = Array((sure + near).prefix(Follower.pointers))
+        let answered = answer(propagator, [
+            "raw_vision_features": seen["raw_vision_features"]!, "high_res_feature_0": seen["high_res_feature_0"]!, "high_res_feature_1": seen["high_res_feature_1"]!,
+            "spatial_bank": input([1, Follower.slots, Follower.latents, Follower.depth]) { to in
+                for (slot, (memory, _)) in bank.enumerated() { for i in 0..<row { to[slot * row + i] = memory.features[i] } }
+            },
+            "spatial_positions": input([1, Follower.slots, Follower.latents, Follower.depth]) { to in
+                for (slot, (memory, age)) in bank.enumerated() {
+                    for i in 0..<row { to[slot * row + i] = memory.places[i] + times[age * Follower.depth + i % Follower.depth] }
+                }
+            },
+            "pointer_bank": input([1, Follower.pointers, 256]) { to in
+                for (at, memory) in names.enumerated() { for i in 0..<256 { to[at * 256 + i] = memory.pointer[i] } }
+            },
+            // 0 where there is something to remember, else far below it; four numbers a pointer.
+            "attention_bias": input([1, 1, 1, Follower.slots * Follower.latents + Follower.pointers * 4]) { to in
+                for i in bank.count * Follower.latents..<Follower.slots * Follower.latents { to[i] = -1e4 }
+                for i in names.count * 4..<Follower.pointers * 4 { to[Follower.slots * Follower.latents + i] = -1e4 }
+            },
+            "rotary_weight": input([1, Follower.slots * 256]) { to in for i in 0..<bank.count * 256 { to[i] = 1 } },
+        ])
+        let pointer = numbers(answered, "object_pointer")
+        recent.append(Remembered(features: numbers(answered, "memory_features"), places: numbers(answered, "memory_positions"), pointer: pointer))
+        if recent.count > Follower.pointers { recent.removeFirst() }
+        return Logits(low: numbers(answered, "low_res_mask"), high: numbers(answered, "high_res_mask"), pointer: pointer, seen: numbers(answered, "object_score")[0] > 0)
+    }
+}
+
+/// Every `step`-th frame's mask in the follower's region, from all the spots. A spot at a later or
+/// earlier frame corrects what was followed up to there; then every frame is worked out from the
+/// pointed frame nearest to it.
+@available(macOS 15.0, *)
+func followSpots(_ follower: Follower, _ spots: [Spot], _ count: Int, step: Int, whole: (Spot) -> ((Int, Int) -> Bool)?) -> [Int: Logits] {
+    follower.known = [:]
+    let first = spots[0].frame
+    var masks = [Int: Logits]()
+    func at(_ frame: Int) -> [Spot] { spots.filter { $0.frame == frame } }
+    masks[first] = follower.point(first, at(first), from: nil, whole: whole)
+    for frame in Set(spots.map(\.frame)).subtracting([first]).sorted(by: { abs($0 - first) < abs($1 - first) }) {
+        let near = follower.known.keys.min { abs($0 - frame) < abs($1 - frame) }!
+        var last: Logits?
+        follower.follow(from: near, to: frame, step: step) { _, mask in last = mask }
+        masks[frame] = follower.point(frame, at(frame), from: last, whole: whole)
+    }
+    let known = follower.known.keys.sorted()
+    for (n, frame) in known.enumerated() {
+        let before = n == 0 ? 0 : (known[n - 1] + frame) / 2 + 1, after = n + 1 == known.count ? count - 1 : (frame + known[n + 1]) / 2
+        for end in [before, after] where end != frame {
+            follower.follow(from: frame, to: end, step: step) { at, mask in
+                var kept = mask
+                // Only the small mask is used from here on.
+                kept.high = []
+                masks[at] = kept
+            }
+        }
+    }
+    return masks
+}
+
+/// Who else is in a frame: Vision's subjects without the selection. In the shape that is mostly
+/// the selection, a thin rim left over is its own edge; more than that is someone else's.
+func othersIn(_ labels: [UInt8], _ found: [UInt8], _ selection: [UInt8], _ width: Int, _ height: Int) -> [UInt8] {
+    var all = [Int](repeating: 0, count: 256), shared = all
+    for i in labels.indices where labels[i] != 0 {
+        all[Int(labels[i])] += 1
+        if selection[i] >= 128 { shared[Int(labels[i])] += 1 }
+    }
+    var near = selection.map { $0 >= 128 ? UInt8(255) : 0 }, scratch = near
+    let rim = vImagePixelCount(max(width, height) / 160 | 1)
+    near.withUnsafeMutableBufferPointer { from in
+        scratch.withUnsafeMutableBufferPointer { to in
+            var a = vImage_Buffer(data: from.baseAddress!, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width)
+            var b = vImage_Buffer(data: to.baseAddress!, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width)
+            vImageMax_Planar8(&a, &b, nil, 0, 0, rim, rim, vImage_Flags(kvImageEdgeExtend))
+        }
+    }
+    return labels.indices.map { i in
+        let label = Int(labels[i])
+        if label == 0 || selection[i] >= 128 { return 0 }
+        return shared[label] * 2 > all[label] && scratch[i] > 0 ? 0 : found[i]
+    }
+}
+
+/// --follow: reads every picture, follows the spots through them and answers as --instances does:
+/// label 1 is the selection, label 2 whoever else is there (with --others).
+@available(macOS 15.0, *)
+func followAll(_ models: String, _ spots: [Spot], others: Bool) {
+    // The pictures wait in a file, as a spot may be anywhere in them. Its name is gone at once.
+    let path = NSTemporaryDirectory() + "kino-follow-\(UUID().uuidString)"
+    let file = open(path, O_RDWR | O_CREAT | O_EXCL, 0o600)
+    unlink(path)
+    guard file >= 0 else { fail("the pictures could not be kept") }
+    var count = 0
+    while readExactly(picture, pictureBytes) {
+        // About 34 s of 1080p at 30 frames a second.
+        if (count + 1) * pictureBytes > 8 << 30 {
+            fail("this part is too long to follow a selection through (\(count) pictures is the most at this size): cut out a shorter span with at and dur")
+        }
+        var done = 0
+        while done < pictureBytes {
+            let n = write(file, picture + done, pictureBytes - done)
+            if n <= 0 { fail("the pictures could not be kept (is the disk full?)") }
+            done += n
+        }
+        count += 1
+    }
+    guard count > 0, let map = mmap(nil, count * pictureBytes, PROT_READ, MAP_PRIVATE, file, 0), map != MAP_FAILED else { return }
+    let frames = UnsafePointer(map.assumingMemoryBound(to: UInt8.self))
+    let spots = spots.map { Spot(frame: min($0.frame, count - 1), x: $0.x, y: $0.y, add: $0.add, part: $0.part) }
+
+    // Core ML writes notes of its own to standard output, where the answer goes: not there.
+    let answers = dup(1)
+    dup2(2, 1)
+    // What Vision sees as one thing under each spot that means the whole of it.
+    var things = [Int: [UInt8]]()
+    for frame in Set(spots.filter { !$0.part }.map(\.frame)) {
+        var people = People()
+        findSubjects(frames + frame * pictureBytes, instances: true, &people)
+        things[frame] = (0..<matteBytes).map { matte[$0] >= 128 ? labels[$0] : 0 }
+    }
+    func whole(_ spot: Spot) -> ((Int, Int) -> Bool)? {
+        guard let plane = things[spot.frame], plane[spot.y * width + spot.x] != 0 else { return nil }
+        let thing = plane[spot.y * width + spot.x]
+        return { x, y in plane[y * width + x] == thing }
+    }
+
+    let follower = Follower(models, frames, width, height), low = Follower.low
+    // First the whole picture, some of the frames: where the selection goes. Then that part, all.
+    follower.region = CGRect(x: 0, y: 0, width: width, height: height)
+    var box: (x0: Int, y0: Int, x1: Int, y1: Int)?
+    for mask in followSpots(follower, spots, count, step: 4, whole: whole).values where mask.seen {
+        for i in mask.low.indices where mask.low[i] > 0 {
+            let x = i % low, y = i / low, b = box ?? (x, y, x, y)
+            box = (min(b.x0, x), min(b.y0, y), max(b.x1, x), max(b.y1, y))
+        }
+    }
+    if let b = box {
+        let left = b.x0 * width / low, right = (b.x1 + 1) * width / low, top = b.y0 * height / low, bottom = (b.y1 + 1) * height / low
+        let side = max(right - left, bottom - top, 128) * 14 / 10
+        let w = min(width, side), h = min(height, side)
+        let x = max(0, min(width - w, (left + right - w) / 2)), y = max(0, min(height - h, (top + bottom - h) / 2))
+        follower.region = CGRect(x: x, y: y, width: w, height: h)
+    }
+    let masks = followSpots(follower, spots, count, step: 1, whole: whole)
+    fflush(stdout)
+    dup2(answers, 1)
+    close(answers)
+    let (left, top, w, h) = (Int(follower.region.minX), Int(follower.region.minY), Int(follower.region.width), Int(follower.region.height))
+
+    var people = People(), found = [UInt8](repeating: 0, count: matteBytes), whose = found
+    for frame in 0..<count {
+        autoreleasepool {
+            var selection = [UInt8](repeating: 0, count: matteBytes)
+            if let mask = masks[frame], mask.seen {
+                var small = mask.low.map { Float($0) }, large = [Float](repeating: 0, count: w * h)
+                small.withUnsafeMutableBytes { from in
+                    large.withUnsafeMutableBytes { to in
+                        var a = vImage_Buffer(data: from.baseAddress!, height: vImagePixelCount(low), width: vImagePixelCount(low), rowBytes: low * 4)
+                        var b = vImage_Buffer(data: to.baseAddress!, height: vImagePixelCount(h), width: vImagePixelCount(w), rowBytes: w * 4)
+                        vImageScale_PlanarF(&a, &b, nil, vImage_Flags(kvImageHighQualityResampling))
+                    }
+                }
+                for y in 0..<h {
+                    for x in 0..<w {
+                        // Steep, so a part the model doubts leaves no haze.
+                        let v = 255 / (1 + exp(-3 * large[y * w + x]))
+                        if v > 12 { selection[(top + y) * width + left + x] = UInt8(v) }
+                    }
+                }
+            }
+            if others {
+                findSubjects(frames + frame * pictureBytes, instances: true, &people)
+                // Where Vision finds no one, they are where they were.
+                if UnsafeBufferPointer(start: labels, count: matteBytes).contains(where: { $0 != 0 }) {
+                    found = Array(UnsafeBufferPointer(start: matte, count: matteBytes))
+                    whose = Array(UnsafeBufferPointer(start: labels, count: matteBytes))
+                }
+                let rest = othersIn(whose, found, selection, width, height)
+                for i in 0..<matteBytes {
+                    labels[i] = rest[i] > 0 ? 2 : selection[i] > 0 ? 1 : 0
+                    matte[i] = rest[i] > 0 ? rest[i] : selection[i]
+                }
+            } else {
+                for i in 0..<matteBytes { matte[i] = selection[i]; labels[i] = selection[i] > 0 ? 1 : 0 }
+            }
+            writeExactly(matte, matteBytes)
+            writeExactly(labels, matteBytes)
+        }
+    }
+    munmap(map, count * pictureBytes)
+}
+
+if arguments.contains("--follow") {
+    guard #available(macOS 15.0, *) else { fail("following a selection needs macOS 15 or later", code: 3) }
+    // frame,x,y,add|drop,whole|part;...
+    let spots = (option("--spots") ?? "").split(separator: ";").compactMap { text -> Spot? in
+        let parts = text.split(separator: ",")
+        guard parts.count == 5, let frame = Int(parts[0]), let x = Int(parts[1]), let y = Int(parts[2]), frame >= 0,
+              (0..<width).contains(x), (0..<height).contains(y) else { return nil }
+        return Spot(frame: frame, x: x, y: y, add: parts[3] == "add", part: parts[4] == "part")
+    }
+    guard let models = option("--models"), !spots.isEmpty else { fail("--follow needs --models <folder> --spots <frame,x,y,add|drop,whole|part;...>", code: 2) }
+    followAll(models, spots, others: arguments.contains("--others"))
+    fflush(stdout)
+    exit(0)
+}
+
 if engine == "subject" {
     guard #available(macOS 14.0, *) else { fail("the subject engine needs macOS 14 or later; use --engine person", code: 3) }
-    let request = VNGenerateForegroundInstanceMaskRequest()
-    var peopleBefore = [UInt8](), peopleHeld = 0
+    var people = People()
     while readExactly(picture, pictureBytes) {
         autoreleasepool {
-            let buffer = pixelBuffer(from: picture)
-            let handler = VNImageRequestHandler(cvPixelBuffer: buffer, options: [:])
-            if instances { memset(labels, 0, matteBytes) }
-            do {
-                try handler.perform([request])
-                if let found = request.results?.first, !found.allInstances.isEmpty {
-                    let scaled = try found.generateScaledMaskForImage(forInstances: found.allInstances, from: handler)
-                    copyMatte(scaled, into: matte)
-                    if instances {
-                        // Each pixel takes the instance whose own soft mask is strongest there.
-                        memset(strongest, 0, matteBytes)
-                        for (order, instance) in found.allInstances.sorted().prefix(255).enumerated() {
-                            let one = try found.generateScaledMaskForImage(forInstances: IndexSet(integer: instance), from: handler)
-                            copyMatte(one, into: strongestScratch)
-                            for i in 0..<matteBytes where strongestScratch[i] > strongest[i] {
-                                strongest[i] = strongestScratch[i]; labels[i] = UInt8(order + 1)
-                            }
-                        }
-                        splitPeople(picture, labels, before: &peopleBefore, held: &peopleHeld)
-                    }
-                } else {
-                    memset(matte, 0, matteBytes)
-                }
-            } catch {
-                fail("Vision could not find the subject: \(error.localizedDescription)")
-            }
+            findSubjects(picture, instances: instances, &people)
             writeExactly(matte, matteBytes)
             if instances { writeExactly(labels, matteBytes) }
         }

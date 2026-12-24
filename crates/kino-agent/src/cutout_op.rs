@@ -32,6 +32,7 @@ use tokio::sync::Semaphore;
 use crate::AgentService;
 use crate::clean_background::{self, Backdrop};
 use crate::cutout_drawn::Models;
+use crate::cutout_follow::{Pick, Spot, helper_spots, read_spots};
 use crate::cutout_matte::{
     DEFAULT_OPEN_EDGES, EdgeRefiner, HOLE_SHARE, HeldFrame, Holder, PLATE_FRAMES, PLATE_SIDE,
     Plate, PlateBuilder, REFINE_RADIUS, Steadier, clean_matte, crispen, fill_holes, finish_matte,
@@ -122,7 +123,7 @@ const FIELDS: &[&str] = &[
 ];
 
 pub fn help() -> &'static str {
-    "cut_out {layer, output?:\"subject\"|\"background\"|\"silhouette\"|\"matte\"|\"outline\", engine?:\"auto\"|\"subject\"|\"person\"|\"drawn\"|\"color\", grow?, feather?, color?, invert?, points?, exclude?, time?, keep?, drop?, openEdges?:\"extend\"|\"fade\"|\"keep\"|px, edge?:\"auto\"|\"crisp\"|\"soft\", refine?, fillHoles?, above?, behind?, name?, at?, dur?, until?, width?, step?, detail?}: Apple Vision finds the subject of a video or image layer on this computer (no download) and a copy of the layer named \"<layer>-<output>\" (or name) plays it right above the layer: subject keeps its own pixels around a clear background, background is the clip without its subject (what other frames of the shot show there, and paint where none does; keep boxes take a shadow away too), silhouette fills it with color (default #ffffff), matte is white on black (invert: black on white) for create_mask, outline is a path layer of the subject's edge that morphs with it (stroke color, width px, a shape every step frames of up to detail points). grow and feather are layer pixels. above puts the copy above that layer; behind names a text layer that goes behind the subject (the text moves right above the clip, the copy above the text). points [[x%,y%],...] keep only the objects under them (exclude drops some; time: file seconds where they were pointed), followed through the clip. keep and drop mend the cut-out by hand: lists of [x%,y%], [x%,y%,w%,h%] or {point|box, from?, to?} (scene seconds); sent again on the same layer they replace its cut-out, and Vision is not asked again. at, dur and until (scene seconds or \"cue:<name>\") give the copy its own span. engine \"auto\" cuts a drawn character out with \"drawn\" (models fetched once), which follows its line. engine \"color\" {layer, color?:\"auto\"|hex, keepInside?} clears the flat background of an image layer in place (the border's most common color, or color; keepInside clears only what joins the edge). Videos up to 1080p; the finished file is kept, so the same cut-out answers at once."
+    "cut_out {layer, output?:\"subject\"|\"background\"|\"silhouette\"|\"matte\"|\"outline\", engine?:\"auto\"|\"subject\"|\"person\"|\"drawn\"|\"color\", grow?, feather?, color?, invert?, points?, exclude?, time?, keep?, drop?, openEdges?:\"extend\"|\"fade\"|\"keep\"|px, edge?:\"auto\"|\"crisp\"|\"soft\", refine?, fillHoles?, above?, behind?, name?, at?, dur?, until?, width?, step?, detail?}: Apple Vision finds the subject of a video or image layer on this computer (no download) and a copy of the layer named \"<layer>-<output>\" (or name) plays it right above the layer: subject keeps its own pixels around a clear background, background is the clip without its subject (what other frames of the shot show there, and paint where none does; keep boxes take a shadow away too), silhouette fills it with color (default #ffffff), matte is white on black (invert: black on white) for create_mask, outline is a path layer of the subject's edge that morphs with it (stroke color, width px, a shape every step frames of up to detail points). grow and feather are layer pixels. above puts the copy above that layer; behind names a text layer that goes behind the subject (the text moves right above the clip, the copy above the text). points [[x%,y%],...] keep only what is under them, followed through the clip: a spot means the whole person or thing there, {point, part:true} only that piece (a shirt, a hand), {point, at} one at another file second; several make one selection, exclude takes away the same way, time is the file second of spots with no at. Sent again with its own name (name) they correct the cut-out in place. keep and drop mend the cut-out by hand: lists of [x%,y%], [x%,y%,w%,h%] or {point|box, from?, to?} (scene seconds); sent again on the same layer they replace its cut-out, and Vision is not asked again. at, dur and until (scene seconds or \"cue:<name>\") give the copy its own span. engine \"color\" {layer, color?:\"auto\"|hex, keepInside?} clears the flat background of an image layer in place (the border's most common color, or color; keepInside clears only what joins the edge). Videos up to 1080p; the finished file is kept, so the same cut-out answers at once."
 }
 
 /// at, until (scene seconds or "cue:<name>", resolved in apply) and dur (`cutOutSpan`).
@@ -342,7 +343,8 @@ struct Replaced {
     id: String,
     name: String,
     engine: String,
-    /// keep or drop was given: the layer stays as it is and only plays the mended file.
+    /// keep or drop was given, or points under its name: the layer stays as it is and only plays
+    /// the mended file.
     mended: bool,
 }
 
@@ -356,10 +358,14 @@ fn replaced_cut_out(
         .get("engine")
         .and_then(Value::as_str)
         .filter(|e| *e != "auto");
-    let mended = op.get("keep").is_some() || op.get("drop").is_some();
+    let marked = op.get("keep").is_some() || op.get("drop").is_some();
+    // points sent again under a cut-out's own name correct that cut-out.
+    let named = |old: &Layer| op.get("points").is_some() && op["cutoutName"] == json!(old.name);
     let spanned = ["at", "dur", "until"].iter().any(|k| op.get(k).is_some());
     let again = output == Output::Background && !spanned;
-    if (engine.is_none() && !mended && !again) || output == Output::Outline {
+    if (engine.is_none() && !marked && !again && op.get("points").is_none())
+        || output == Output::Outline
+    {
         return None;
     }
     let text = |l: &Layer, key: &str| l.extra.get(key).and_then(Value::as_str).map(str::to_string);
@@ -368,6 +374,7 @@ fn replaced_cut_out(
         let made_for = old.extra.get("cutoutFor").is_some_and(|v| {
             !(v.is_null() || v == &json!(false) || v == &json!("") || v == &json!(0))
         });
+        let mended = marked || named(old);
         (text(old, output.clip_field()).as_deref() == Some(layer.id.as_str())
             && !made_for
             && text(old, "cutoutOutput").as_deref().unwrap_or("subject") == output.name()
@@ -452,29 +459,6 @@ fn shows_report(doc: &Document, scene_id: &str, layer_id: &str) -> Option<String
         )
     } else {
         format!("shows {}-{} s", first[0], first[1])
-    })
-}
-
-/// points and exclude: 1 to 8 [x, y] in % of the clip's own picture (`checkPoints`).
-fn check_points(name: &str, value: &Value) -> Result<Vec<[f64; 2]>, String> {
-    let read = || -> Option<Vec<[f64; 2]>> {
-        let items = value.as_array()?;
-        if items.is_empty() || items.len() > 8 {
-            return None;
-        }
-        items
-            .iter()
-            .map(|item| {
-                let pair = item.as_array().filter(|p| p.len() == 2)?;
-                let part = |v: &Value| v.as_f64().filter(|n| (0.0..=100.0).contains(n));
-                Some([part(&pair[0])?, part(&pair[1])?])
-            })
-            .collect()
-    };
-    read().ok_or_else(|| {
-        format!(
-            "{name} must be 1 to 8 points [x, y] in % of the clip's own picture (0 to 100, from its top left; look mode:\"source\" shows the grid), not {value}."
-        )
     })
 }
 
@@ -573,7 +557,7 @@ pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) -> Resu
         ));
     }
     if let Some(points) = obj.get("points") {
-        check_points("points", points)?;
+        read_spots("points", points)?;
         if obj.get("engine").and_then(Value::as_str) == Some("person") {
             return Err("points pick among the objects the subject engine finds; leave engine out or send engine:\"subject\".".into());
         }
@@ -586,7 +570,7 @@ pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) -> Resu
         }
     }
     if let Some(exclude) = obj.get("exclude") {
-        check_points("exclude", exclude)?;
+        read_spots("exclude", exclude)?;
     }
     if number_in(obj, "time", 0.0, 86400.0) == Some(false) {
         return Err(format!(
@@ -1044,14 +1028,28 @@ fn decoder(job: &Job) -> Result<Child, String> {
         .map_err(|e| format!("FFmpeg did not start: {e}"))
 }
 
-/// The kino-cutout helper at the analysis size (`--instances`: a label plane after each matte).
-fn vision(job: &Job, instances: bool) -> Result<Child, String> {
+/// The kino-cutout helper at the analysis size. With a pick a label plane comes after each matte:
+/// Vision's objects (`--instances`), or 1 for what is followed and 2 for the others (`--follow`).
+fn vision(job: &Job, pick: Option<&Pick>) -> Result<Child, String> {
     let (w, h) = job.size;
     let mut cmd = Command::new(&job.helper);
     cmd.args(["--width", &w.to_string(), "--height", &h.to_string()])
         .args(["--engine", job.engine]);
-    if instances {
-        cmd.arg("--instances");
+    match pick.map(|pick| (pick, &pick.follow)) {
+        Some((pick, Some(models))) => {
+            let first = job.range.map_or(0, |(first, _)| first);
+            let frame = |spot: &Spot| match job.video {
+                true => pick.frame(spot, job.fps).saturating_sub(first),
+                false => 0,
+            };
+            let spots = helper_spots(&pick.points, &pick.exclude, job.size, frame);
+            cmd.arg("--follow").arg("--models").arg(models);
+            cmd.args(["--spots", &spots, "--others"]);
+        }
+        Some(_) => {
+            cmd.arg("--instances");
+        }
+        None => {}
     }
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1185,6 +1183,8 @@ struct Picked {
     keeps: Vec<crate::cutout_pick::Keep>,
     at: usize,
     objects: usize,
+    /// The model followed them, not Vision's objects.
+    followed: bool,
     lost: Vec<[usize; 2]>,
     weak: Vec<[usize; 2]>,
 }
@@ -1235,7 +1235,7 @@ impl Picked {
         let more =
             self.lost.len().saturating_sub(MAX_SPANS) + self.weak.len().saturating_sub(MAX_SPANS);
         let mut report = json!({
-            "frame": self.first + self.at, "objects": self.objects, "lost": seconds(&self.lost), "weak": seconds(&self.weak),
+            "frame": self.first + self.at, "objects": self.objects, "followed": self.followed, "lost": seconds(&self.lost), "weak": seconds(&self.weak),
         });
         if more > 0 {
             report["moreSpans"] = json!(more);
@@ -1258,7 +1258,7 @@ fn find_instances(job: &Job, pick: &Pick) -> Result<Picked, String> {
     let (w, h) = job.size;
     let mut decode = decoder(job)?;
     let decode_err = drain(&mut decode);
-    let mut helper = vision(job, true)?;
+    let mut helper = vision(job, Some(pick))?;
     let helper_err = drain(&mut helper);
     let mut decoded = decode.stdout.take().ok_or("FFmpeg gave no output.")?;
     let mut to_helper = helper
@@ -1280,12 +1280,19 @@ fn find_instances(job: &Job, pick: &Pick) -> Result<Picked, String> {
     let step = grid_step(w, h);
     let first = job.range.map_or(0, |(first, _)| first);
     let wanted = if job.video {
-        ((pick.time * job.fps).round().max(0.0) as usize).saturating_sub(first)
+        pick.start(job.fps).saturating_sub(first)
     } else {
         0
     };
     let (mut frames, mut grids) = (Vec::new(), Vec::new());
     let (mut picked, mut bytes) = (None, 0usize);
+    let (points, exclude) = (Pick::places(&pick.points), Pick::places(&pick.exclude));
+    let followed = pick.follow.is_some();
+    // What to keep of the frame that was pointed at.
+    let kept = |labels: &[u8]| match followed {
+        true => (labels.contains(&1).then_some(1u8)).into_iter().collect(),
+        false => crate::cutout_pick::picked_labels(labels, w, h, &points, &exclude),
+    };
     let mut last_labels = Vec::new();
     let mut buf = vec![0u8; w * h * 2];
     let mut failure = None;
@@ -1300,13 +1307,7 @@ fn find_instances(job: &Job, pick: &Pick) -> Result<Picked, String> {
         }
         let labels = &buf[w * h..];
         if grids.len() == wanted {
-            picked = Some(crate::cutout_pick::picked_labels(
-                labels,
-                w,
-                h,
-                &pick.points,
-                &pick.exclude,
-            ));
+            picked = Some(kept(labels));
         }
         grids.push(grid_labels(labels, w, h, step));
         let packed = pack(&buf);
@@ -1350,9 +1351,7 @@ fn find_instances(job: &Job, pick: &Pick) -> Result<Picked, String> {
     }
     // A time past the last frame picks on the last one.
     let at = wanted.min(grids.len() - 1);
-    let keep = picked.unwrap_or_else(|| {
-        crate::cutout_pick::picked_labels(&last_labels, w, h, &pick.points, &pick.exclude)
-    });
+    let keep = picked.unwrap_or_else(|| kept(&last_labels));
     if keep.is_empty() {
         let at_seconds = if job.video {
             (first + at) as f64 / job.fps
@@ -1360,15 +1359,14 @@ fn find_instances(job: &Job, pick: &Pick) -> Result<Picked, String> {
             0.0
         };
         let fmt = |n: f64| round(n, 2).to_string();
-        let points: Vec<String> = pick
-            .points
+        let points: Vec<String> = points
             .iter()
             .map(|[x, y]| format!("[{},{}]", fmt(*x), fmt(*y)))
             .collect();
         return Err(format!(
             "Apple Vision found no object under points {}{} at {} s. Point at an object (look mode:\"source\" shows the picture), or leave points out to keep every object.",
             points.join(", "),
-            if pick.exclude.is_empty() {
+            if exclude.is_empty() {
                 ""
             } else {
                 " (after exclude)"
@@ -1376,7 +1374,10 @@ fn find_instances(job: &Job, pick: &Pick) -> Result<Picked, String> {
             round(at_seconds, 2)
         ));
     }
-    let keeps = follow_picked(&grids, at, &keep);
+    let keeps = match followed {
+        true => grids.iter().map(|grid| kept(grid)).collect(),
+        false => follow_picked(&grids, at, &keep),
+    };
     let (lost, weak) = follow_report(&grids, &keeps, at, w.div_ceil(step));
     Ok(Picked {
         first,
@@ -1384,7 +1385,9 @@ fn find_instances(job: &Job, pick: &Pick) -> Result<Picked, String> {
         report: None,
         keeps,
         at,
-        objects: keep.len(),
+        // Spots on two people make one selection when it is followed.
+        objects: if followed { points.len() } else { keep.len() },
+        followed,
         lost,
         weak,
     })
@@ -1399,10 +1402,20 @@ fn picked_note(picked: &Value, copy: Option<&Layer>) -> String {
     let (lost, weak) = (spans("lost"), spans("weak"));
     let objects = picked["objects"].as_u64().unwrap_or(0);
     let mut note = format!(
-        "; points kept {objects} object{} picked at frame {}",
+        "; points kept {objects} {}{} picked at frame {}",
+        if picked["followed"] == true {
+            "spot"
+        } else {
+            "object"
+        },
         if objects == 1 { "" } else { "s" },
         picked["frame"].as_u64().unwrap_or(0)
     );
+    if picked["followed"] == false {
+        note.push_str(
+            " (Apple Vision's own objects: the model that follows a selection is not here)",
+        );
+    }
     let listed = |runs: &[[f64; 2]]| -> String {
         runs.iter()
             .map(|[a, b]| format!("{a}-{b}"))
@@ -1441,13 +1454,6 @@ fn picked_note(picked: &Value, copy: Option<&Layer>) -> String {
         note.push_str(&format!(" ({more} more spans not listed)"));
     }
     note
-}
-
-/// The objects an agent pointed at: points and exclude in % of the picture, time in file seconds.
-struct Pick {
-    points: Vec<[f64; 2]>,
-    exclude: Vec<[f64; 2]>,
-    time: f64,
 }
 
 /// The empty background of a still shot for a subject clip's edge refiner (writeSubjectVideo's
@@ -1528,7 +1534,7 @@ fn build_plate(
             index += every;
         }
     } else {
-        let mut helper = vision(job, false)?;
+        let mut helper = vision(job, None)?;
         let helper_err = drain(&mut helper);
         let mut to_helper = helper
             .stdin
@@ -1604,7 +1610,7 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
     // A pick's second pass reads its kept mattes instead of asking Vision again.
     let mut helper = match picked {
         Some(_) => None,
-        None => Some(vision(job, false)?),
+        None => Some(vision(job, None)?),
     };
     let helper_err = helper.as_mut().map(drain);
     // An outline makes no file: its shapes are traced here.
@@ -2384,21 +2390,7 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         ));
     }
     // points pick among the subject engine's objects (`matteSlot`); time is file seconds of a clip.
-    let pick = match op.get("points") {
-        Some(points) => Some(Pick {
-            points: check_points("points", points)?,
-            exclude: match op.get("exclude") {
-                Some(exclude) => check_points("exclude", exclude)?,
-                None => Vec::new(),
-            },
-            time: if video {
-                op.get("time").and_then(Value::as_f64).unwrap_or(0.0)
-            } else {
-                0.0
-            },
-        }),
-        None => None,
-    };
+    let mut pick = Pick::asked(op, video)?;
 
     // grow, feather and a numeric openEdges are in the layer's own pixels; Vision's matte is at
     // the analysis size.
@@ -2496,10 +2488,13 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         .filter(|_| video && clip_frames > 1)
         .and_then(|span| source_frames(layer, span, job_fps, clip_frames))
         .map(|(first, end)| match &pick {
-            Some(pick) => {
-                let at = ((pick.time * job_fps).round() as usize).min(clip_frames - 1);
-                (first.min(at), end.max(at + 1))
-            }
+            Some(pick) => (pick.points.iter().chain(&pick.exclude)).fold(
+                (first, end),
+                |(first, end), spot| {
+                    let at = pick.frame(spot, job_fps).min(clip_frames - 1);
+                    (first.min(at), end.max(at + 1))
+                },
+            ),
             None => (first, end),
         });
     let behind_auto = behind && op.get("engine").is_none() && pick.is_none();
@@ -2554,7 +2549,7 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     let cuts = clip_cuts(svc, &source).await;
     let figure = (!cuts.is_empty()).then(|| {
         let (from, to) = match (&pick, plays) {
-            (Some(pick), _) => ((pick.time * job_fps).round() as usize, 0),
+            (Some(pick), _) => (pick.start(job_fps), 0),
             (None, Some(span)) => played_frames(layer, span, job_fps, clip_frames, 0.0),
             (None, None) => (0, clip_frames),
         };
@@ -2593,6 +2588,23 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
                 info.version, info.mac_os
             ));
         }
+        if let Some(pick) = &mut pick {
+            let ready = match info.follow {
+                true => crate::cutout_follow::ready(svc).await,
+                false => Err("following a selection needs macOS 15 and a newer kino.app".into()),
+            };
+            let said = (pick.points.iter().chain(&pick.exclude)).any(|s| s.part || s.at.is_some());
+            match ready {
+                Ok(()) => pick.follow = Some(crate::cutout_follow::folder(svc)),
+                // Vision can only keep whole objects it finds at one moment.
+                Err(why) if said => {
+                    return Err(format!(
+                        "cut_out: part and at on a spot cannot be used now: {why}."
+                    ));
+                }
+                Err(_) => {}
+            }
+        }
         let mut settings = json!({
             "format": CUTOUT_FORMAT, "file": [media_id, bytes, modified.to_string()],
             "helper": info.version, "macOS": info.mac_os.split('.').next(), "engine": engine,
@@ -2606,7 +2618,7 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
             settings["outline"] = json!([step, points]);
         }
         if let Some(pick) = &pick {
-            settings["pick"] = json!([pick.points, pick.exclude, pick.time]);
+            settings["pick"] = pick.kept();
         }
         if !marks.is_empty() {
             settings["marks"] = json!(marks);
@@ -3189,9 +3201,13 @@ async fn cut(
         false => None,
     };
     let number = |name: &str| settings[name].as_f64().unwrap_or(0.0);
-    let points = |value: &Value| -> Vec<[f64; 2]> {
-        serde_json::from_value(value.clone()).unwrap_or_default()
-    };
+    // A longer part of an older cut-out may be made on a computer that has no model yet.
+    let follow = (settings["pick"][3] == true).then(|| crate::cutout_follow::folder(svc));
+    if follow.is_some()
+        && let Err(why) = crate::cutout_follow::ready(svc).await
+    {
+        return Cut::Failed(format!("cut_out: {why}. Try again."));
+    }
     let (edge, made_name) = (&settings["edge"], settings["name"].as_str());
     let total = range.map_or(source.frames, |(first, end)| end - first);
     let plan = Plan {
@@ -3226,11 +3242,7 @@ async fn cut(
             points: settings["outline"][1]
                 .as_u64()
                 .map_or(OUTLINE_POINTS, |p| p as usize),
-            pick: settings["pick"].is_array().then(|| Pick {
-                points: points(&settings["pick"][0]),
-                exclude: points(&settings["pick"][1]),
-                time: settings["pick"][2].as_f64().unwrap_or(0.0),
-            }),
+            pick: Pick::read(&settings["pick"], follow),
             marks: kept_marks(&settings["marks"]),
             kept_mattes: Some(KeptMattes::new(svc, settings, source, range)),
             painter,
