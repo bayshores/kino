@@ -356,7 +356,7 @@ fn can_write(folder: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::setup::skill_backup_dir;
+    use crate::setup::{ShippedSkill, skill_backup_dir};
 
     /// A home folder with Claude Code and Codex installed, and a kino.app beside it.
     struct Mac {
@@ -398,6 +398,10 @@ mod tests {
             )
             .unwrap();
             fs::write(skill.join("references/edits.md"), text).unwrap();
+            let second = skill.with_file_name("launch-video");
+            fs::create_dir_all(&second).unwrap();
+            let words = format!("---\nname: launch-video\n---\nkino {text}\n");
+            fs::write(second.join("SKILL.md"), words).unwrap();
             self.program(&format!("{name}/Contents/MacOS/kino"))
         }
 
@@ -435,7 +439,7 @@ mod tests {
         }
 
         fn claude_skill(&self) -> PathBuf {
-            SingleClient::Claude.skill_dir_path(&self.home())
+            SingleClient::Claude.skill_dir_path(&self.home(), ShippedSkill::Kino)
         }
     }
 
@@ -471,6 +475,16 @@ mod tests {
         assert_eq!(claude(), AgentLink::UpToDate);
         let edits = mac.claude_skill().join("references/edits.md");
         assert_eq!(fs::read_to_string(&edits).unwrap(), "two");
+        // So does the skill that goes with it, also for an agent that never had it.
+        let second = mac.claude_skill().with_file_name("launch-video");
+        assert!(
+            fs::read_to_string(second.join("SKILL.md"))
+                .unwrap()
+                .contains("kino two")
+        );
+        fs::remove_dir_all(&second).unwrap();
+        manager.refresh_copies().unwrap();
+        assert!(second.join("SKILL.md").is_file());
 
         // A copy the person changed stays until they click, and is backed up then.
         fs::write(&edits, "mine").unwrap();

@@ -18,7 +18,8 @@ use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use kino_agent::setup::{
-    SetupClient, SetupOptions, SingleClient, StepKind, StepStatus, execute_setup, plan_setup,
+    SetupClient, SetupOptions, ShippedSkill, SingleClient, StepKind, StepStatus, execute_setup,
+    plan_setup,
 };
 use kino_agent::{AgentService, ServiceConfig, ToolResponse, ToolVerb};
 use kino_cli::client::{
@@ -87,6 +88,13 @@ fn make_fake_skill_source(root: &Path) -> PathBuf {
     )
     .unwrap();
     fs::write(dir.join("references").join("edits.md"), "# edits\n").unwrap();
+    let launch_video = dir.with_file_name("launch-video");
+    fs::create_dir_all(&launch_video).unwrap();
+    fs::write(
+        launch_video.join("SKILL.md"),
+        "---\nname: launch-video\ndescription: made with kino\n---\n",
+    )
+    .unwrap();
     dir
 }
 
@@ -697,27 +705,31 @@ fn setup_dry_run_real_write_preserve_keys_idempotent_and_uninstall() {
         backup_dir: tmp.path().join("backups"),
     };
 
-    // 1. Dry-run plans all 6 steps (3 clients * 2 kinds) and changes NOTHING on disk.
+    // 1. Dry-run plans all 9 steps (3 clients, each the server and 2 skills), writes NOTHING.
     let dry_report = plan_setup(&base_opts);
-    assert_eq!(dry_report.steps.len(), 6);
+    assert_eq!(dry_report.steps.len(), 9);
     assert!(
         dry_report
             .steps
             .iter()
             .all(|s| s.status == StepStatus::Planned)
     );
-    assert!(!SingleClient::Claude.skill_dir_path(&fake_home).exists());
+    let skills = [ShippedSkill::Kino, ShippedSkill::LaunchVideo];
+    for skill in skills {
+        let copy = SingleClient::Claude.skill_dir_path(&fake_home, skill);
+        assert!(!copy.exists());
+    }
     assert!(
         dry_report
             .format_human()
             .contains("--dry-run: nothing changed")
     );
 
-    // 2. Real apply writes all 6 steps inside fake_home while preserving unrelated keys.
+    // 2. Real apply writes all 9 steps inside fake_home while preserving unrelated keys.
     let mut apply_opts = base_opts.clone();
     apply_opts.dry_run = false;
     let applied = execute_setup(&apply_opts).unwrap();
-    assert_eq!(applied.steps.len(), 6);
+    assert_eq!(applied.steps.len(), 9);
     assert!(
         applied
             .steps
@@ -755,12 +767,13 @@ fn setup_dry_run_real_write_preserve_keys_idempotent_and_uninstall() {
 
     // Verify skills were copied with nested references.
     for client in [SingleClient::Claude, SingleClient::Codex, SingleClient::Agy] {
-        let skill_dir = client.skill_dir_path(&fake_home);
-        assert!(skill_dir.join("SKILL.md").is_file());
-        assert!(skill_dir.join("references").join("edits.md").is_file());
+        let [kino, launch_video] = skills.map(|skill| client.skill_dir_path(&fake_home, skill));
+        assert!(kino.join("SKILL.md").is_file());
+        assert!(kino.join("references").join("edits.md").is_file());
+        assert!(launch_video.join("SKILL.md").is_file());
     }
 
-    // 3. Idempotent re-run reports AlreadyDone for all 6 steps.
+    // 3. Idempotent re-run reports AlreadyDone for all 9 steps.
     let rerun = execute_setup(&apply_opts).unwrap();
     assert!(
         rerun
@@ -797,7 +810,9 @@ fn setup_dry_run_real_write_preserve_keys_idempotent_and_uninstall() {
     assert!(agy_after["mcpServers"].get("kino").is_none());
 
     for client in [SingleClient::Claude, SingleClient::Codex, SingleClient::Agy] {
-        assert!(!client.skill_dir_path(&fake_home).exists());
+        for skill in skills {
+            assert!(!client.skill_dir_path(&fake_home, skill).exists());
+        }
     }
 }
 
@@ -813,10 +828,16 @@ fn setup_blocks_invalid_json_and_foreign_skill_directories() {
     fs::write(&claude_cfg, "{ not valid json").unwrap();
 
     // Non-kino skill in ~/.claude/skills/kino
-    let foreign_skill = SingleClient::Claude.skill_dir_path(&fake_home);
+    let foreign_skill = SingleClient::Claude.skill_dir_path(&fake_home, ShippedSkill::Kino);
     fs::create_dir_all(&foreign_skill).unwrap();
     let foreign_content = "---\nname: other-tool\n---\nNot kino.\n";
     fs::write(foreign_skill.join("SKILL.md"), foreign_content).unwrap();
+
+    // The person's own skill that has the second skill's name.
+    let own = SingleClient::Claude.skill_dir_path(&fake_home, ShippedSkill::LaunchVideo);
+    fs::create_dir_all(&own).unwrap();
+    let own_content = "---\nname: launch-video\n---\nMy own way.\n";
+    fs::write(own.join("SKILL.md"), own_content).unwrap();
 
     let opts = SetupOptions {
         home: fake_home,
@@ -832,13 +853,21 @@ fn setup_blocks_invalid_json_and_foreign_skill_directories() {
 
     let report = execute_setup(&opts).unwrap();
     assert!(report.has_blocked());
-    assert_eq!(report.steps.len(), 2);
+    assert_eq!(report.steps.len(), 3);
     assert_eq!(report.steps[0].kind, StepKind::Mcp);
     assert_eq!(report.steps[0].status, StepStatus::Blocked);
     assert_eq!(report.steps[1].kind, StepKind::Skill);
     assert_eq!(report.steps[1].status, StepStatus::Blocked);
+    assert_eq!(report.steps[2].status, StepStatus::AlreadyDone);
+    let mut remove = opts;
+    remove.uninstall = true;
+    execute_setup(&remove).unwrap();
 
-    // Neither file was clobbered.
+    // No file was clobbered or removed.
+    assert_eq!(
+        fs::read_to_string(own.join("SKILL.md")).unwrap(),
+        own_content
+    );
     assert_eq!(fs::read_to_string(&claude_cfg).unwrap(), "{ not valid json");
     assert_eq!(
         fs::read_to_string(foreign_skill.join("SKILL.md")).unwrap(),

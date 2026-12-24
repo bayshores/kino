@@ -120,10 +120,10 @@ ICON_SRC="${REPO_ROOT}/assets/kino-icon.icns"
 FONTS_SRC="${REPO_ROOT}/assets/fonts"
 UI_FONTS_SRC="${REPO_ROOT}/crates/kino-ui/fonts"
 THEMES_SRC="${REPO_ROOT}/assets/stage-themes"
-SKILL_SRC="${REPO_ROOT}/skills/kino"
+SKILLS_SRC="${REPO_ROOT}/skills"
 SCRIPT_HOST_SRC="${REPO_ROOT}/crates/kino-platform/swift/kino-script-host.swift"
 
-for required in "${PLIST_SRC}" "${NOTICES_SRC}" "${ICON_SRC}" "${SKILL_SRC}/SKILL.md"; do
+for required in "${PLIST_SRC}" "${NOTICES_SRC}" "${ICON_SRC}" "${SKILLS_SRC}/kino/SKILL.md" "${SKILLS_SRC}/launch-video/SKILL.md"; do
   if [[ ! -f "${required}" ]]; then
     echo "error: required file not found: ${required}" >&2
     exit 1
@@ -210,8 +210,8 @@ for catalog in sound-library.json foundry-fonts.json hero-prompt-vectors.json so
 done
 
 # The instructions kino copies into each agent's skill folder (Settings > Agents, kino setup)
-mkdir -p "${RESOURCES_DIR}/skills/kino"
-cp -R "${SKILL_SRC}/." "${RESOURCES_DIR}/skills/kino/"
+mkdir -p "${RESOURCES_DIR}/skills"
+cp -R "${SKILLS_SRC}/kino" "${SKILLS_SRC}/launch-video" "${RESOURCES_DIR}/skills/"
 
 cp "${NOTICES_SRC}" "${RESOURCES_DIR}/THIRD_PARTY_NOTICES.md"
 

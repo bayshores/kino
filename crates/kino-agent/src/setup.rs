@@ -97,16 +97,54 @@ impl SingleClient {
         }
     }
 
-    pub fn skill_dir_path(self, home: &Path) -> PathBuf {
+    /// Where the agent keeps its copy of `skill`.
+    pub fn skill_dir_path(self, home: &Path, skill: ShippedSkill) -> PathBuf {
+        let folder = match self {
+            Self::Claude => home.join(".claude"),
+            Self::Codex => home.join(".agents"),
+            Self::Agy => home.join(".gemini").join("config"),
+        };
+        folder.join("skills").join(skill.name())
+    }
+}
+
+/// The skills kino gives an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShippedSkill {
+    /// How to make a video with kino.
+    Kino,
+    /// A repository in, its launch video out. It needs the kino skill.
+    LaunchVideo,
+}
+
+impl ShippedSkill {
+    const ALL: [Self; 2] = [Self::Kino, Self::LaunchVideo];
+
+    /// Its folder, and the name in its `SKILL.md`.
+    fn name(self) -> &'static str {
         match self {
-            Self::Claude => home.join(".claude").join("skills").join("kino"),
-            Self::Codex => home.join(".agents").join("skills").join("kino"),
-            Self::Agy => home
-                .join(".gemini")
-                .join("config")
-                .join("skills")
-                .join("kino"),
+            Self::Kino => "kino",
+            Self::LaunchVideo => "launch-video",
         }
+    }
+
+    /// Its folder beside the kino skill's own at `kino_source`.
+    fn source(self, kino_source: &Path) -> PathBuf {
+        match self {
+            Self::Kino => kino_source.to_path_buf(),
+            Self::LaunchVideo => kino_source.with_file_name(self.name()),
+        }
+    }
+
+    /// Whether `dir` holds this skill, and not a skill of the person's with the same name.
+    pub fn is_in(self, dir: &Path) -> bool {
+        fs::read_to_string(dir.join("SKILL.md")).is_ok_and(|text| {
+            let named = |line: &str| {
+                let name = line.trim().strip_prefix("name:");
+                name.is_some_and(|name| name.trim() == self.name())
+            };
+            text.lines().any(named) && text.contains("kino")
+        })
     }
 }
 
@@ -327,8 +365,9 @@ pub fn execute_setup(opts: &SetupOptions) -> Result<SetupReport, AgentError> {
             steps.push(step);
         }
         if opts.include_skill {
-            let step = handle_skill_step(client, opts)?;
-            steps.push(step);
+            for skill in ShippedSkill::ALL {
+                steps.extend(handle_skill_step(client, skill, opts)?);
+            }
         }
     }
     Ok(SetupReport {
@@ -737,19 +776,6 @@ fn write_config_with_backup(target: &Path, bytes: &[u8], existed: bool) -> Resul
     .map_err(|e| AgentError::Internal(format!("Failed writing {}: {e}", target.display())))
 }
 
-/// Checks whether a directory holds a kino skill (`SKILL.md` contains `name: kino`).
-pub fn is_kino_skill_dir(dir: &Path) -> bool {
-    let skill_md = dir.join("SKILL.md");
-    let Ok(text) = fs::read_to_string(skill_md) else {
-        return false;
-    };
-    text.lines().any(|line| {
-        line.trim()
-            .strip_prefix("name:")
-            .is_some_and(|rest| rest.trim() == "kino")
-    })
-}
-
 /// The record kept inside each skill copy: which kino wrote it and what it wrote.
 const COPY_RECORD: &str = ".kino-copy.json";
 
@@ -800,12 +826,30 @@ pub enum SkillCopy {
     Foreign,
 }
 
-/// Compares `client`'s skill copy with `source`.
+/// Compares `client`'s copies of kino's skills with the ones at `source` (the kino skill's folder)
+/// and beside it. The kino skill decides; one that goes with it only says what needs doing.
 pub fn skill_copy(client: SingleClient, home: &Path, source: &Path) -> SkillCopy {
-    compare_copy(&client.skill_dir_path(home), &read_folder_files(source))
+    let copy = |skill: ShippedSkill| {
+        let files = read_folder_files(&skill.source(source));
+        let ours = !files.is_empty();
+        ours.then(|| compare_copy(skill, &client.skill_dir_path(home, skill), &files))
+    };
+    let kino = copy(ShippedSkill::Kino).unwrap_or(SkillCopy::Missing);
+    if !matches!(kino, SkillCopy::Current | SkillCopy::Old) {
+        return kino;
+    }
+    match copy(ShippedSkill::LaunchVideo) {
+        Some(SkillCopy::Missing | SkillCopy::Old) => SkillCopy::Old,
+        None | Some(SkillCopy::Current | SkillCopy::Foreign) => kino,
+        Some(other) => other,
+    }
 }
 
-fn compare_copy(target: &Path, source_files: &BTreeMap<PathBuf, Vec<u8>>) -> SkillCopy {
+fn compare_copy(
+    skill: ShippedSkill,
+    target: &Path,
+    source_files: &BTreeMap<PathBuf, Vec<u8>>,
+) -> SkillCopy {
     let files = read_folder_files(target);
     if files.is_empty() {
         return SkillCopy::Missing;
@@ -813,7 +857,7 @@ fn compare_copy(target: &Path, source_files: &BTreeMap<PathBuf, Vec<u8>>) -> Ski
     if files == *source_files {
         return SkillCopy::Current;
     }
-    if !is_kino_skill_dir(target) {
+    if !skill.is_in(target) {
         return SkillCopy::Foreign;
     }
     if target.is_symlink() {
@@ -882,105 +926,101 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), AgentError> {
     Ok(())
 }
 
-fn handle_skill_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupStep, AgentError> {
-    let target = client.skill_dir_path(&opts.home);
+/// Copies, updates or removes one skill for `client`. `None` when there is nothing to say: this
+/// kino has no such skill, or there is none to remove.
+fn handle_skill_step(
+    client: SingleClient,
+    skill: ShippedSkill,
+    opts: &SetupOptions,
+) -> Result<Option<SetupStep>, AgentError> {
+    let target = client.skill_dir_path(&opts.home, skill);
+    let name = skill.name();
+    let main = skill == ShippedSkill::Kino;
+    let step = |status: StepStatus, message: String| {
+        Ok(Some(SetupStep {
+            client,
+            kind: StepKind::Skill,
+            target: target.clone(),
+            status,
+            message,
+        }))
+    };
+    // Another skill called kino is in the way. One that shares the second skill's name is not.
+    let not_ours = |refused: &str| {
+        let at = target.display();
+        if main {
+            step(
+                StepStatus::Blocked,
+                format!("{at} exists and is not a kino skill; {refused}"),
+            )
+        } else {
+            step(
+                StepStatus::AlreadyDone,
+                format!("{at} is another skill with that name: left alone"),
+            )
+        }
+    };
 
     if opts.uninstall {
-        let meta = fs::symlink_metadata(&target);
-        let Ok(meta) = meta else {
-            return Ok(SetupStep {
-                client,
-                kind: StepKind::Skill,
-                target,
-                status: StepStatus::AlreadyDone,
-                message: "kino skill is not installed".to_string(),
-            });
+        let Ok(meta) = fs::symlink_metadata(&target) else {
+            if main {
+                return step(
+                    StepStatus::AlreadyDone,
+                    "kino skill is not installed".to_string(),
+                );
+            }
+            return Ok(None);
         };
-        if !meta.file_type().is_symlink() && !is_kino_skill_dir(&target) {
-            return Ok(SetupStep {
-                client,
-                kind: StepKind::Skill,
-                target: target.clone(),
-                status: StepStatus::Blocked,
-                message: format!(
-                    "{} exists and is not a kino skill; refusing to remove it",
-                    target.display()
-                ),
-            });
+        let is_link = meta.file_type().is_symlink();
+        if !skill.is_in(&target) && !(main && is_link) {
+            return not_ours("refusing to remove it");
         }
-        let msg = format!("remove kino skill at {}", target.display());
+        let msg = format!("remove {name} skill at {}", target.display());
         if opts.dry_run {
-            return Ok(SetupStep {
-                client,
-                kind: StepKind::Skill,
-                target,
-                status: StepStatus::Planned,
-                message: msg,
-            });
+            return step(StepStatus::Planned, msg);
         }
-        if meta.file_type().is_symlink() {
+        if is_link {
             fs::remove_file(&target)?;
         } else {
             fs::remove_dir_all(&target)?;
         }
-        return Ok(SetupStep {
-            client,
-            kind: StepKind::Skill,
-            target,
-            status: StepStatus::Applied,
-            message: msg,
-        });
+        return step(StepStatus::Applied, msg);
     }
 
-    let Some(ref source) = opts.skill_source else {
-        return Ok(SetupStep {
-            client,
-            kind: StepKind::Skill,
-            target,
-            status: StepStatus::Blocked,
-            message: "could not locate skills/kino source folder (set KINO_SKILL_SOURCE)"
-                .to_string(),
-        });
+    let Some(source) = opts.skill_source.as_deref().map(|kino| skill.source(kino)) else {
+        if main {
+            return step(
+                StepStatus::Blocked,
+                "could not locate skills/kino source folder (set KINO_SKILL_SOURCE)".to_string(),
+            );
+        }
+        return Ok(None);
     };
 
-    let source_files = read_folder_files(source);
+    let source_files = read_folder_files(&source);
     if source_files.is_empty() {
-        return Ok(SetupStep {
-            client,
-            kind: StepKind::Skill,
-            target,
-            status: StepStatus::Blocked,
-            message: format!("skill source {} is empty or unreadable", source.display()),
-        });
+        if main {
+            return step(
+                StepStatus::Blocked,
+                format!("skill source {} is empty or unreadable", source.display()),
+            );
+        }
+        return Ok(None);
     }
 
-    let copy = compare_copy(&target, &source_files);
+    let copy = compare_copy(skill, &target, &source_files);
     match copy {
         SkillCopy::Current => {
             // A copy from before kino kept records gets one, so the next update is automatic.
             if !opts.dry_run && !target.is_symlink() && !target.join(COPY_RECORD).exists() {
                 write_copy_record(&target, &source_files)?;
             }
-            return Ok(SetupStep {
-                client,
-                kind: StepKind::Skill,
-                target: target.clone(),
-                status: StepStatus::AlreadyDone,
-                message: format!("skill already up to date in {}", target.display()),
-            });
+            return step(
+                StepStatus::AlreadyDone,
+                format!("skill already up to date in {}", target.display()),
+            );
         }
-        SkillCopy::Foreign => {
-            return Ok(SetupStep {
-                client,
-                kind: StepKind::Skill,
-                target: target.clone(),
-                status: StepStatus::Blocked,
-                message: format!(
-                    "{} exists and is not a kino skill; move it away and run setup again",
-                    target.display()
-                ),
-            });
-        }
+        SkillCopy::Foreign => return not_ours("move it away and run setup again"),
         _ => {}
     }
 
@@ -989,15 +1029,9 @@ fn handle_skill_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupS
     } else {
         "update"
     };
-    let msg = format!("{verb} the kino skill to {}", target.display());
+    let msg = format!("{verb} the {name} skill to {}", target.display());
     if opts.dry_run {
-        return Ok(SetupStep {
-            client,
-            kind: StepKind::Skill,
-            target,
-            status: StepStatus::Planned,
-            message: msg,
-        });
+        return step(StepStatus::Planned, msg);
     }
 
     if let Some(parent) = target.parent() {
@@ -1008,7 +1042,7 @@ fn handle_skill_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupS
     if staged.exists() {
         fs::remove_dir_all(&staged)?;
     }
-    let copied = copy_dir_recursive(source, &staged)
+    let copied = copy_dir_recursive(&source, &staged)
         .and_then(|()| write_copy_record(&staged, &source_files));
     if let Err(err) = copied {
         let _ = fs::remove_dir_all(&staged);
@@ -1018,7 +1052,10 @@ fn handle_skill_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupS
         && !target.is_symlink()
         && target.exists()
     {
-        let backup = opts.backup_dir.join(client.program());
+        let backup = opts.backup_dir.join(match skill {
+            ShippedSkill::Kino => client.program().to_string(),
+            ShippedSkill::LaunchVideo => format!("{}-{name}", client.program()),
+        });
         if backup.exists() {
             fs::remove_dir_all(&backup)?;
         }
@@ -1026,13 +1063,7 @@ fn handle_skill_step(client: SingleClient, opts: &SetupOptions) -> Result<SetupS
     }
     kino_store::atomic::replace_folder(&staged, &target)?;
 
-    Ok(SetupStep {
-        client,
-        kind: StepKind::Skill,
-        target,
-        status: StepStatus::Applied,
-        message: msg,
-    })
+    step(StepStatus::Applied, msg)
 }
 
 #[cfg(test)]

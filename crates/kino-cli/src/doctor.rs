@@ -10,7 +10,7 @@ use kino_platform::{HelperDiscovery, HelperKind};
 use kino_store::read_runtime_file;
 use serde::{Deserialize, Serialize};
 
-use kino_agent::setup::{SingleClient, is_kino_skill_dir, mcp_command};
+use kino_agent::setup::{ShippedSkill, SingleClient, mcp_command};
 
 /// Result level for a single doctor check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -553,7 +553,8 @@ fn check_configured_clients(cfg: &DoctorConfig) -> CheckItem {
     let mut configured = Vec::new();
     for client in [SingleClient::Claude, SingleClient::Codex, SingleClient::Agy] {
         let has_mcp = mcp_command(client, &cfg.home).is_some();
-        let has_skill = is_kino_skill_dir(&client.skill_dir_path(&cfg.home));
+        let kino = ShippedSkill::Kino;
+        let has_skill = kino.is_in(&client.skill_dir_path(&cfg.home, kino));
         match (has_mcp, has_skill) {
             (true, true) => configured.push(format!("{} (MCP + skill)", client.label())),
             (true, false) => configured.push(format!("{} (MCP)", client.label())),

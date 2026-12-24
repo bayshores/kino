@@ -172,6 +172,7 @@ jobs:
           # 3. Verify relative markdown links resolve to real files in core docs and SKILL.md.
           doc_files = [
               "skills/kino/SKILL.md",
+              "skills/launch-video/SKILL.md",
               "README.md",
               "AGENTS.md",
               "THIRD_PARTY_NOTICES.md",

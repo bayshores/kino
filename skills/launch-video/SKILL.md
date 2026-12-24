@@ -86,7 +86,10 @@ Two tests before you build:
 its beats decide when things happen (the kino skill's soundtrack reference):
 
 1. Search 3 or more styles that suit the project, with a clear beat, and `measure` 4 songs or more.
-2. Put the song's drop on the moment the film is about, and end on the end of a phrase.
+2. Take a stretch with the beat there from the first second and the drop on the moment the film is
+   about (`fit_music` with `payoff` and `drop`). Its last hit comes while the name holds and rings
+   out: `check` prints that edit on its `ending:` line. A song that stops in the middle of a bar
+   sounds like a mistake.
 3. When a person can answer, let them hear 3 different ones (`notes {action:"ask"}` with a
    `{song:"<id>"}` in each option, in the kino skill's stops reference) and build with their pick.
    When nobody can, name the 3 in the last message and say that nobody has listened.

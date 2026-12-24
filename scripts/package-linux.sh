@@ -60,7 +60,7 @@ strip "${STAGE}/bin/${PROGRAM}"
 # The catalogs (sounds, fonts to fetch, moves, search vectors) and the instructions for agents.
 # Inter, Montserrat and Noto Serif are inside the program.
 cp "${REPO_ROOT}"/assets/*.json "${RESOURCES}/"
-cp -R "${REPO_ROOT}/skills/kino" "${RESOURCES}/skills/kino"
+cp -R "${REPO_ROOT}/skills/kino" "${REPO_ROOT}/skills/launch-video" "${RESOURCES}/skills/"
 
 cp "${REPO_ROOT}/LICENSE" "${REPO_ROOT}/THIRD_PARTY_NOTICES.md" "${RESOURCES}/licenses/"
 cp "${REPO_ROOT}"/assets/licenses/*.txt "${REPO_ROOT}"/assets/voice/*.txt "${RESOURCES}/licenses/"

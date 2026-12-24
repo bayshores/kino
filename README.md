@@ -101,11 +101,11 @@ Agents and click **Connect**. Or run `kino setup` using the installed app binary
 ```
 
 `setup` finds Claude Code and Codex, asks before every change, adds kino's MCP server and copies
-the kino skill. It never opens an agent's login or credential files.
+kino's skills. It never opens an agent's login or credential files.
 
 - **Claude Code plugin:** `/plugin marketplace add /path/to/kino`, then `/plugin install kino@kino`
 - **Codex:** `codex mcp add kino -- /Applications/kino.app/Contents/MacOS/kino mcp`. Codex started in this folder
-  finds the skill at `.agents/skills/kino`.
+  finds the skills in `.agents/skills/`.
 - **Cursor and VS Code:** Settings, Agents opens the app's own install prompt with kino's MCP server
   (no file to edit). Claude Desktop is in the same list.
 - **Any other MCP client:** run `/Applications/kino.app/Contents/MacOS/kino mcp` (or `kino mcp` once on `PATH`) as a stdio server.
@@ -146,6 +146,7 @@ flowchart TB
 | `crates/kino-ui`, `kino-app` | Native GPUI desktop app and unified `kino` binary entrypoint |
 | `assets/`, `packaging/`, `scripts/` | Bundled fonts, Stage Themes, licenses, macOS plist/MCPB metadata, and shell packagers |
 | `skills/kino/` | The agent skill and per-topic reference sheets |
+| `skills/launch-video/` | The skill that turns a repository link into its launch video |
 
 Which crate does what: [docs/code-map.md](docs/code-map.md).
 
