@@ -8,7 +8,11 @@ and commands for people: [README.md](README.md). Which crate does what:
 
 ## Issues first
 
-GitHub issues are where people and agents see who is doing what. For every task, before any edit:
+GitHub issues are where people and agents see who is doing what. Until launch, #301 is the plan: when
+the person has not named a task, offer one from it that is free. When what they ask for is on its
+"Not before launch" list, say so once, then do what they decide.
+
+For every task, before any edit:
 
 1. Look: `gh issue list --state open --limit 100`, `gh pr list`, and the branches pushed lately
    (`git fetch`, then `git branch -r --sort=-committerdate`). Read each one that touches your task,
