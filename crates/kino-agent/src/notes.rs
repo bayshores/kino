@@ -1848,16 +1848,10 @@ async fn action_tries(
         let entry = svc.store().get_project_readonly(project_id).await?;
         let doc = entry.as_ref().map(|e| e.document.as_ref());
         let state = svc.agent_state().read(project_id).await?;
-        let rejections = crate::tries::read_taste_rejections(svc, &state);
-        let (options, has_ops, dur, not_placed) =
-            Box::pin(crate::footage_compose::synthesize_sound_auditions(
-                svc,
-                doc,
-                &state,
-                &rejections,
-                input,
-            ))
-            .await?;
+        let (options, has_ops, dur, not_placed) = Box::pin(
+            crate::footage_compose::synthesize_sound_auditions(svc, doc, &state, input),
+        )
+        .await?;
         let question = input
             .get("question")
             .or_else(|| input.get("prompt"))
@@ -1960,7 +1954,6 @@ async fn action_tries(
             .await
             .unwrap_or_default();
         let state = svc.agent_state().read(project_id).await?;
-        let rejections = crate::tries::read_taste_rejections(svc, &state);
         let (options, sketch_dur, not_placed) =
             Box::pin(crate::footage_compose::synthesize_executable_sketches(
                 svc,
@@ -1968,7 +1961,6 @@ async fn action_tries(
                 &state,
                 &house,
                 &recent_decks,
-                &rejections,
                 input,
             ))
             .await?;

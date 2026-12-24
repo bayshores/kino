@@ -899,13 +899,18 @@ pub fn found_entry(input: &Value, data: &Value) -> Option<Value> {
 }
 
 /// For found sound effects (the app's Studying chips): per id, whether it is measured (so the
-/// person can mark it use or no) and their mark on it (`Some(true)` use, `Some(false)` no).
+/// person can mark it use or no) and their mark on it (`Some(true)` use, `Some(false)` no in
+/// `project`).
 /// Reads the taste file and one record per id. Blocking.
-pub fn sound_marks(data_dir: &std::path::Path, ids: &[String]) -> Vec<(bool, Option<bool>)> {
+pub fn sound_marks(
+    data_dir: &std::path::Path,
+    project: &str,
+    ids: &[String],
+) -> Vec<(bool, Option<bool>)> {
     if ids.is_empty() {
         return Vec::new();
     }
-    let taste = crate::sound_rank::read_taste(data_dir);
+    let taste = crate::sound_rank::read_taste(data_dir, project);
     let marked = |list: &[Value], id: &str| list.iter().any(|e| e["id"].as_str() == Some(id));
     ids.iter()
         .map(|id| {

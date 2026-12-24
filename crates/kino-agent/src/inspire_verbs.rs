@@ -689,7 +689,8 @@ async fn forget(
 
 /// `use <sound>` and `no <sound>`, the person only: a measured sound effect from a sounds search
 /// is kept as their sound taste (sound_rank.rs, `<data>/sound-taste.json`), which ranks later
-/// `sounds <n>` answers, and the agent hears it in its inbox (the original's use and no verbs).
+/// `sounds <n>` answers: a use in every project, a no in this one only. The agent hears it in its
+/// inbox (the original's use and no verbs).
 async fn sound_taste(
     svc: &AgentService,
     caller: &CallerContext,
@@ -719,7 +720,7 @@ async fn sound_taste(
             ),
         ));
     }
-    crate::sound_rank::mark_taste(data_dir, used, &record)?;
+    crate::sound_rank::mark_taste(data_dir, &project_id, used, &record)?;
     let said = format!(
         "{} sound {id} \"{}\"",
         if used { "use" } else { "no" },
@@ -735,9 +736,14 @@ async fn sound_taste(
     Ok(ToolResponse::ok(
         json!({ "id": id, "taste": verb }),
         format!(
-            "{}: {}. Kept as your sound taste; the agent hears it on its next call.",
+            "{}: {}. {}; the agent hears it on its next call.",
             if used { "Use" } else { "No" },
-            record.title
+            record.title,
+            if used {
+                "Kept as your sound taste"
+            } else {
+                "Counts in this video only"
+            }
         ),
     ))
 }

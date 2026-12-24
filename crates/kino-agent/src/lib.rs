@@ -227,6 +227,7 @@ mod style_spec;
 pub mod subject_op;
 mod surface_track;
 pub mod swarm;
+mod taste_file;
 #[cfg(test)]
 mod test_support;
 mod text_wrap;

@@ -2313,7 +2313,6 @@ pub(crate) async fn synthesize_executable_sketches(
     state: &kino_store::AgentState,
     house: &[kino_store::HouseMemoryRecord],
     recent_decks: &[kino_store::RecentDeckEntry],
-    rejections: &kino_store::agent_state::TasteRejections,
     input: &Value,
 ) -> Result<(Vec<Value>, f64, String), crate::types::AgentError> {
     let ask = input
@@ -2370,28 +2369,7 @@ pub(crate) async fn synthesize_executable_sketches(
         }
     }
 
-    let lower_set = |items: &[String]| -> HashSet<String> {
-        items
-            .iter()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect()
-    };
-    let mut rejected_tags = lower_set(&rejections.tags);
-    if let Some(arr) = state
-        .brief
-        .as_ref()
-        .and_then(|b| b["style"]["rejected"].as_array())
-    {
-        for s in arr.iter().filter_map(Value::as_str) {
-            let l = s.trim().to_ascii_lowercase();
-            if !l.is_empty() {
-                rejected_tags.insert(l);
-            }
-        }
-    }
-    let rejected_fonts = lower_set(&rejections.fonts);
-    let rejected_moves = lower_set(&rejections.moves);
+    let rejected_tags = crate::tries::rejected_tags(state);
 
     let count = input
         .get("count")
@@ -2413,8 +2391,6 @@ pub(crate) async fn synthesize_executable_sketches(
         rhythm_marks: &rhythm_marks,
         recent_fonts: &house_profile.recent_fonts,
         recent_tags: &recent_tags,
-        rejected_fonts: &rejected_fonts,
-        rejected_moves: &rejected_moves,
         rejected_tags: &rejected_tags,
         count,
     };
@@ -2459,7 +2435,7 @@ pub(crate) async fn synthesize_executable_sketches(
         .unwrap_or("project media");
 
     let mut used_display_fonts = house_profile.recent_fonts.clone();
-    used_display_fonts.extend(rejected_fonts.iter().cloned());
+    used_display_fonts.extend(rejected_tags.iter().cloned());
 
     let mut not_placed = Vec::new();
     let mut options = Vec::with_capacity(grammars.len());
@@ -2487,7 +2463,8 @@ pub(crate) async fn synthesize_executable_sketches(
         let (ops, world_bg, pacing_cv) = if !clips.is_empty() {
             let sound = &grammar.dna.sound;
             let (sfx, problems) =
-                crate::place_sounds::import_dna_sfx_targets(svc, sound, &mut all_media).await;
+                crate::place_sounds::import_dna_sfx_targets(svc, project_id, sound, &mut all_media)
+                    .await;
             not_placed.extend(problems);
             let compile_input = kino_blocks::DnaCompileInput {
                 scene_id: scene_id.clone(),
@@ -2605,7 +2582,6 @@ pub(crate) async fn synthesize_sound_auditions(
     svc: &crate::AgentService,
     doc: Option<&Document>,
     state: &kino_store::AgentState,
-    rejections: &kino_store::agent_state::TasteRejections,
     input: &Value,
 ) -> Result<(Vec<Value>, bool, f64, String), crate::types::AgentError> {
     let project_id = doc.map(|d| d.id.as_str()).unwrap_or("");
@@ -2617,11 +2593,7 @@ pub(crate) async fn synthesize_sound_auditions(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
         .unwrap_or_else(|| brief_ask_summary(state, doc));
-    let rejected_tags: HashSet<String> = rejections
-        .tags
-        .iter()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .collect();
+    let rejected_tags = crate::tries::rejected_tags(state);
     let count = input
         .get("count")
         .and_then(Value::as_u64)
@@ -2653,7 +2625,8 @@ pub(crate) async fn synthesize_sound_auditions(
         let music = build_project_music_plan(svc, &all_media, None, preset.sound_dna.bpm);
         let sound = &preset.sound_dna;
         let (mut resolved_sfx, problems) =
-            crate::place_sounds::import_dna_sfx_targets(svc, sound, &mut all_media).await;
+            crate::place_sounds::import_dna_sfx_targets(svc, project_id, sound, &mut all_media)
+                .await;
         not_placed.extend(problems);
         resolved_sfx.retain(|t| {
             !kino_audio_plan::sfx::is_game_pack_sfx_id(&t.name)
@@ -2938,10 +2911,6 @@ async fn apply_dna(
                 .recent_decks(&doc.id, crate::treatments::RECENT_HOUSE_RECALL_WINDOW)
                 .await
                 .unwrap_or_default();
-            let rejections = crate::tries::read_taste_rejections(svc, &state);
-            let lower_set = |v: &[String]| -> HashSet<String> {
-                v.iter().map(|s| s.trim().to_ascii_lowercase()).collect()
-            };
             let ask = brief_ask_summary(&state, Some(doc));
             let pref_pol = requested_polarity_from_brief(state.brief.as_ref());
             let grammar = crate::treatments::select_editorial_grammar(
@@ -2949,9 +2918,7 @@ async fn apply_dna(
                 &ask,
                 &house,
                 &recent_decks,
-                &lower_set(&rejections.fonts),
-                &lower_set(&rejections.moves),
-                &lower_set(&rejections.tags),
+                &crate::tries::rejected_tags(&state),
                 pref_pol,
             );
             let label = format!("grammar:{}", grammar.id);
@@ -3019,7 +2986,7 @@ async fn apply_dna(
 
     // CLAP-matched non-game editorial sounds; one not in the media library yet is imported.
     let (sfx_targets, not_placed) =
-        crate::place_sounds::import_dna_sfx_targets(svc, &dna.sound, &mut all_media).await;
+        crate::place_sounds::import_dna_sfx_targets(svc, &doc.id, &dna.sound, &mut all_media).await;
 
     // Scene sizing & target scene allocation.
     let (scene_id, create_scene) = match existing {
@@ -7026,7 +6993,6 @@ mod tests {
         let mut doc = kino_schema::create_document();
         doc.scenes[0].layers.clear();
         let state = kino_store::AgentState::default();
-        let refused = kino_store::agent_state::TasteRejections::default();
         let added_sounds = |options: &[Value]| -> Vec<usize> {
             let found = |op: &&Value| {
                 let src = op["properties"]["src"].as_str().unwrap_or("");
@@ -7050,14 +7016,13 @@ mod tests {
         );
         let input = json!({});
         let (options, ..) =
-            synthesize_executable_sketches(&svc, Some(&doc), &state, &[], &[], &refused, &input)
+            synthesize_executable_sketches(&svc, Some(&doc), &state, &[], &[], &input)
                 .await
                 .expect("sketches");
         let sounds = added_sounds(&options);
         assert!(sounds.iter().all(|n| *n > 0), "sketches: {sounds:?}");
         let (options, ..) =
-            (synthesize_sound_auditions(&svc, Some(&doc), &state, &refused, &input).await)
-                .expect("rounds");
+            (synthesize_sound_auditions(&svc, Some(&doc), &state, &input).await).expect("rounds");
         let sounds = added_sounds(&options);
         assert!(sounds.iter().all(|n| *n > 0), "auditions: {sounds:?}");
 

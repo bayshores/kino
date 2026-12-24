@@ -1542,7 +1542,7 @@ pub(crate) mod tests {
     ) -> Vec<kino_blocks::ResolvedSfxTarget> {
         let candidates = collect_editorial_dna_candidates(svc, media);
         let playable = candidates.iter().filter_map(held).collect();
-        playable_targets(pick_dna_sounds(svc, sound_dna, &candidates), &playable)
+        playable_targets(pick_dna_sounds(svc, "", sound_dna, &candidates), &playable)
     }
 
     #[test]

@@ -65,9 +65,11 @@ brief decide first; story fit only orders songs inside that (fit = 75% preferenc
   closest of 10 lane prompts (electronic pop, house, guitar, hip-hop, lo-fi, cinematic, synthwave,
   ambient, folk, trap), after subtracting the pool's average song.
 - taste: how close the song is to the nearest liked song minus half its closeness to the nearest
-  rejected one. Two or more rejects in one lane (and no like there) exclude the lane: those songs
-  rank last with "you said no to 2 cinematic songs". The person's own "use" is 90 or more, "no" 15
-  or less. Songs without an embedding compare by tempo and 5 features.
+  rejected one. A like counts in every video, a reject only in the video where the person said it:
+  the song did not fit there, which says nothing about the next video. Two or more rejects in one
+  lane in this video (and no like there) exclude the lane: those songs rank last with "you said no
+  to 2 cinematic songs here". The person's own "use" is 90 or more, "no" 15 or less. Songs without
+  an embedding compare by tempo and 5 features.
 - brief: closeness to `want` minus closeness to each `not` (see below).
 - Taste and brief are spread over the candidates, so fits differ; story: drop near the payoff,
   energy rising to the payoff beat, long enough; sung vocals over spoken lines count against.
@@ -84,8 +86,8 @@ the best song least like those above it, so the top 3 cover several lanes. Fit r
 ```
 
 verdict is `pick`, `maybe` or `no`. The person sees the candidates on the inspire screen (source,
-tempo, fit, energy curve, your verdict and why) and marks songs "use" or "no"
-(only they can; you hear it in your inbox); both are kept as their taste. Then
+tempo, fit, energy curve, your verdict and why) and marks songs "use" or "no" (only they can; you
+hear it in your inbox): a "use" is kept as their taste, a "no" counts in this video only. Then
 import it: `project {action:"import", file:"<the song's id>"}`.
 
 ## No music, and the sound stop
@@ -124,7 +126,7 @@ in the same lane far better than mood words.
 ```
 
 It adds up to 12 songs from the mix (filtered like a search, without the seed or
-songs the person said no to). `like:""` uses the person's liked YouTube songs (up to 3) as seeds.
+songs the person said no to in this video). `like:""` uses the person's liked YouTube songs (up to 3) as seeds.
 Measure the likely ones; they rank by fit.
 
 ## Brief and lanes

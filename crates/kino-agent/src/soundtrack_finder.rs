@@ -10,7 +10,8 @@
 //!
 //! Candidates, brief, and story shape live in `agent_state.extra["soundtrack"]` in the exact shape
 //! `audio_measure::song_facts`, `order::song_title`, `order::draft_spine`, and `status` read.
-//! Cross-project likes and rejects live in `<data_dir>/song-taste.json` (up to 60 each).
+//! Likes (heard in every project) and rejects (each counts in its own project only) live in
+//! `<data_dir>/song-taste.json` (taste_file.rs).
 //! Search answers are cached on disk for 24 h (bounded to 256 files, oldest dropped first), and
 //! song previews are kept in `<data_dir>/soundtrack/songs/<key>.m4a` (newest 24 stay).
 //! Audio is never played, ffmpeg is never run in parallel, and 4K is never decoded.
@@ -40,6 +41,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::AgentService;
 use crate::ref_fetch::{BOT_CHECK, NO_JS_RUNTIME};
+use crate::taste_file::{self, Taste};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
 // ---- Limits and endpoints -----------------------------------------------------------------
@@ -66,7 +68,6 @@ const GRACE_MS: u64 = 8_000;
 const DOWNLOAD_TIMEOUT_SECS: u64 = 90;
 /// An imported song is taken whole up to this length; a longer upload gives its first part.
 const IMPORT_SECONDS: usize = 900;
-const TASTE_KEPT: usize = 60;
 const WORDS_KEPT: usize = 100;
 const DECODE_RATE: u32 = 22_050;
 const ENOUGH_MEASURED: usize = 3;
@@ -2177,35 +2178,8 @@ pub(crate) fn compare_text(candidate: &Value, c: &StoryComparison) -> String {
 
 // ---- Song taste and ranking -----------------------------------------------
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct SongTaste {
-    pub liked: Vec<Value>,
-    pub rejected: Vec<Value>,
-}
-
-fn taste_file(data_dir: &Path) -> PathBuf {
+fn song_taste_file(data_dir: &Path) -> PathBuf {
     data_dir.join("song-taste.json")
-}
-
-pub(crate) fn read_song_taste(data_dir: &Path) -> SongTaste {
-    let Ok(bytes) = fs::read(taste_file(data_dir)) else {
-        return SongTaste::default();
-    };
-    let Ok(saved) = serde_json::from_slice::<Value>(&bytes) else {
-        return SongTaste::default();
-    };
-    SongTaste {
-        liked: saved
-            .get("liked")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default(),
-        rejected: saved
-            .get("rejected")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default(),
-    }
 }
 
 pub(crate) fn taste_entry(candidate: &Value) -> Value {
@@ -2243,27 +2217,6 @@ pub(crate) fn taste_entry(candidate: &Value) -> Value {
 
 fn write_json_atomic(file: &Path, value: &Value) -> std::io::Result<()> {
     kino_store::write_atomic(file, &serde_json::to_vec_pretty(value)?).map(drop)
-}
-
-fn mark_song_taste(data_dir: &Path, liked: bool, candidate: &Value) -> SongTaste {
-    let _guard = DISK_WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let mut taste = read_song_taste(data_dir);
-    let entry = taste_entry(candidate);
-    let id = entry["id"].as_str().unwrap_or("").to_string();
-    let (list, other) = if liked {
-        (&mut taste.liked, &mut taste.rejected)
-    } else {
-        (&mut taste.rejected, &mut taste.liked)
-    };
-    other.retain(|item| item["id"].as_str() != Some(id.as_str()));
-    list.retain(|item| item["id"].as_str() != Some(id.as_str()));
-    list.insert(0, entry);
-    list.truncate(TASTE_KEPT);
-    let _ = write_json_atomic(
-        &taste_file(data_dir),
-        &json!({ "liked": taste.liked, "rejected": taste.rejected }),
-    );
-    taste
 }
 
 /// How close two tempos are, 0 to 1 (equal = 1, 15% apart = 0; half/double time match).
@@ -2317,7 +2270,7 @@ struct FallbackTaste {
     reject_title: Option<String>,
 }
 
-fn fallback_taste_score(candidate: &Value, taste: &SongTaste) -> Option<FallbackTaste> {
+fn fallback_taste_score(candidate: &Value, taste: &Taste) -> Option<FallbackTaste> {
     let id = candidate["id"].as_str().unwrap_or("");
     let comparable = |item: &Value| {
         item["bpm"].as_f64().is_some_and(|b| b > 0.0)
@@ -2471,7 +2424,7 @@ pub(crate) struct BriefVectors {
 /// MMR shortlist ordering (`rankSongs`).
 pub(crate) fn rank_songs(
     candidates: &[Value],
-    taste: &SongTaste,
+    taste: &Taste,
     story: &StorySpec,
     spoken: &[[f64; 2]],
     lanes: Option<&[(String, Vec<f32>)]>,
@@ -2765,7 +2718,7 @@ pub(crate) fn rank_songs(
         if let Some(l) = &row.lane {
             why.push(l.clone());
             if row.excluded > 0 {
-                why.push(format!("you said no to {} {l} songs", row.excluded));
+                why.push(format!("you said no to {} {l} songs here", row.excluded));
             }
         }
         why.extend(row.why.clone());
@@ -4227,7 +4180,7 @@ struct SoundtrackCtx<'a> {
     story: StorySpec,
     spoken: Vec<[f64; 2]>,
     kept: Vec<Value>,
-    taste: SongTaste,
+    taste: Taste,
     brief: Option<SoundtrackBrief>,
     by_you: bool,
     lanes: Option<Vec<(String, Vec<f32>)>>,
@@ -4448,7 +4401,7 @@ pub(crate) async fn handle(
         existing_brief
     };
 
-    let taste = read_song_taste(&svc.config().data_dir);
+    let taste = taste_file::read(&song_taste_file(&svc.config().data_dir), &project_id);
     let has_any_embedding = kept.iter().any(|e| {
         e.get("measure")
             .and_then(|m| m.get("embedding"))
@@ -4586,10 +4539,12 @@ async fn handle_choice(
     let entry_title = entry["title"].as_str().unwrap_or("").to_string();
     let entry_source = entry["source"].as_str().unwrap_or("");
 
-    sc.taste = mark_song_taste(&sc.svc.config().data_dir, yes, &entry);
+    let taste_path = song_taste_file(&sc.svc.config().data_dir);
+    taste_file::mark(&taste_path, &sc.project_id, yes, taste_entry(&entry))?;
+    sc.taste = taste_file::read(&taste_path, &sc.project_id);
     let inbox_text = if !yes {
         format!(
-            "you said no to {entry_id} '{entry_title}': songs like it now rank lower (library {{topic:\"soundtrack\"}})"
+            "you said no to {entry_id} '{entry_title}': songs like it now rank lower in this video (library {{topic:\"soundtrack\"}})"
         )
     } else if entry_source == "youtube" {
         format!(
@@ -4621,7 +4576,7 @@ async fn handle_choice(
     let text = if yes {
         format!("Marked {entry_title} to use: the agent hears it on its next call.")
     } else {
-        format!("No to {entry_title}: songs like it rank lower.")
+        format!("No to {entry_title}: songs like it rank lower in this video.")
     };
     let data = if yes {
         json!({ "topic": "soundtrack", "picked": entry_id })
@@ -5600,7 +5555,7 @@ async fn handle_list(sc: &SoundtrackCtx<'_>, had_junk: bool) -> Result<ToolRespo
         " (more like them: library {topic:\"soundtrack\", like:\"\"})"
     };
     let taste_line = format!(
-        "taste: {}, {}{taste_more}",
+        "taste: {}, {} in this video{taste_more}",
         plural(sc.taste.liked.len(), "liked song"),
         plural(sc.taste.rejected.len(), "rejected song")
     );
@@ -6038,13 +5993,14 @@ mod tests {
             make_song("beat1", 2, 0.1),
             make_song("beat2", 2, -0.1),
         ];
-        let taste = SongTaste {
-            liked: vec![taste_entry(&make_song("liked", 0, 0.0))],
-            rejected: vec![
-                taste_entry(&make_song("no1", 1, 0.0)),
-                taste_entry(&make_song("no2", 1, 0.0)),
-            ],
-        };
+        // One yes and two noes to cinematic songs, all said in project "one".
+        let ws = TempDir::new("song-taste");
+        let file = song_taste_file(&ws.path);
+        for (liked, id, lane) in [(true, "liked", 0), (false, "no1", 1), (false, "no2", 1)] {
+            let entry = taste_entry(&make_song(id, lane, 0.0));
+            taste_file::mark(&file, "one", liked, entry).expect("mark");
+        }
+        let taste = taste_file::read(&file, "one");
         let short_story = StorySpec {
             length: 10.0,
             beats: Vec::new(),
@@ -6057,7 +6013,7 @@ mod tests {
             by_id("film1")["why"]
                 .as_str()
                 .unwrap()
-                .starts_with("cinematic, you said no to 2 cinematic songs")
+                .starts_with("cinematic, you said no to 2 cinematic songs here")
         );
         assert!(by_id("house1")["fit"].as_i64().unwrap() > by_id("beat1")["fit"].as_i64().unwrap());
         assert!(by_id("beat1")["fit"].as_i64().unwrap() > by_id("film1")["fit"].as_i64().unwrap());
@@ -6068,6 +6024,14 @@ mod tests {
         );
         assert!(by_id("film1")["order"].as_u64().unwrap() >= 5);
 
+        // Another project hears the yes, and cinematic songs are open there.
+        let taste = taste_file::read(&file, "two");
+        assert_eq!((taste.liked.len(), taste.rejected.len()), (1, 0));
+        let ranked = rank_songs(&songs, &taste, &short_story, &[], Some(&lanes), None, "m");
+        let film = ranked.iter().find(|r| r["id"] == "film1").unwrap()["fit"].clone();
+        assert_eq!(film["excluded"], 0);
+        assert!(film["order"].as_u64().unwrap() < 5, "{film}");
+
         // Brief scoring pushes matching lane up and `not` lane down.
         let bv = BriefVectors {
             want: axis(2, 1.0),
@@ -6075,7 +6039,7 @@ mod tests {
         };
         let brief_ranked = rank_songs(
             &songs,
-            &SongTaste::default(),
+            &Taste::default(),
             &short_story,
             &[],
             Some(&lanes),
@@ -6531,7 +6495,7 @@ mod tests {
         assert!(
             listed
                 .text
-                .contains("taste: 1 liked song, 0 rejected songs")
+                .contains("taste: 1 liked song, 0 rejected songs in this video")
         );
         assert!(listed.text.contains("  fit "));
 
@@ -6758,10 +6722,31 @@ mod tests {
             .expect("person no");
         assert!(person_no.ok, "{}", person_no.text);
         assert!(person_no.text.contains("No to Midnight Pulse"));
-        let taste_saved = read_song_taste(&ws.path);
+        assert!(person_no.text.contains("in this video"));
+        let taste_saved = taste_file::read(&song_taste_file(&ws.path), &pid);
         assert_eq!(taste_saved.liked.len(), 1);
         assert_eq!(taste_saved.rejected.len(), 1);
         assert_eq!(taste_saved.rejected[0]["id"], "yt:mix99999999");
+
+        // The no stays in that video: a mix leaves the song out here and finds it for another.
+        let other = open_project(&svc, "Another video", 20.0).await;
+        for (project, found) in [(&pid, false), (&other, true)] {
+            let mix = svc
+                .call(
+                    ToolVerb::Library,
+                    json!({ "project": project, "topic": "soundtrack", "like": "yt:def12345678" }),
+                    agent.clone(),
+                )
+                .await
+                .expect("like again");
+            let mut lines = mix.text.lines().filter(|line| !line.starts_with("[inbox]"));
+            assert_eq!(
+                lines.any(|line| line.contains("Midnight Pulse")),
+                found,
+                "{}",
+                mix.text
+            );
+        }
 
         let explored = svc
             .call(

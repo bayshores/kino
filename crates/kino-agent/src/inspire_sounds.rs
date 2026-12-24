@@ -940,9 +940,11 @@ pub(crate) async fn ranked(
         .collect();
     let ranks = {
         let (data_dir, query, ids) = (data_dir.clone(), query.clone(), ids.clone());
-        tokio::task::spawn_blocking(move || crate::sound_rank::sound_ranks(&data_dir, &query, &ids))
-            .await
-            .unwrap_or_else(|_| json!({}))
+        tokio::task::spawn_blocking(move || {
+            crate::sound_rank::sound_ranks(&data_dir, &project_id, &query, &ids)
+        })
+        .await
+        .unwrap_or_else(|_| json!({}))
     };
     let text = ranked_text(&data_dir, n, &query, &records, &ranks);
     Ok(ToolResponse::ok(

@@ -26,6 +26,7 @@ This becomes 0.2.3.
 - The README, the UI doc and the other docs describe kino as it is now (#268).
 
 ### Fixed
+- A no to a song or a sound effect counts only in the video where it was said. It used to push that one, and others like it, down in every later video, and two noes closed a whole kind of music for good. A use still counts everywhere (#318).
 - The app icon picked in Settings stays in the Dock when kino is closed, and Finder and Spotlight show it too (#261).
 - A song ended on a hit rings out: the edit `check` gives for the ending adds an echo of that hit, where it used to fade in a quarter of a second (#305).
 - Messages sent while an agent works are never lost, Stop works while Antigravity starts, and Cancel stops only its own video's export.

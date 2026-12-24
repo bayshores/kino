@@ -207,7 +207,8 @@ pub enum UiCommand {
         action: NoteActionKind,
     },
     /// The person marks a found sound effect use or no (`library {topic:"inspire",
-    /// name:"use <id>"}` or `"no <id>"`): kept as their sound taste.
+    /// name:"use <id>"}` or `"no <id>"`): a use is kept as their sound taste, a no counts in
+    /// this project only.
     MarkSound {
         id: String,
         used: bool,
@@ -1159,13 +1160,14 @@ struct CachedStudyingRef {
 
 #[derive(Clone, Debug)]
 struct CachedSoundMarks {
+    project: String,
     sound_ids: Vec<String>,
     taste_stamp: Option<FileStamp>,
     record_stamps: Vec<Option<FileStamp>>,
     marks: Vec<(bool, Option<bool>)>,
 }
 
-/// Bounded cache for `studying_view` so repeated bridge ticks do zero extra JSON parses
+/// Bounded cache for `studying_view_cached` so repeated bridge ticks do zero extra JSON parses
 /// when reference records and strip folders under `inspire/` have not changed.
 #[derive(Default)]
 struct StudyingCache {
@@ -1237,6 +1239,7 @@ impl StudyingCache {
     fn sound_marks_for(
         &mut self,
         data_dir: &Path,
+        project: &str,
         sound_ids: &[String],
     ) -> Vec<(bool, Option<bool>)> {
         if sound_ids.is_empty() {
@@ -1253,14 +1256,16 @@ impl StudyingCache {
             })
             .collect();
         if let Some(cached) = &self.sound_marks
+            && cached.project == project
             && cached.sound_ids == sound_ids
             && cached.taste_stamp == taste_stamp
             && cached.record_stamps == record_stamps
         {
             return cached.marks.clone();
         }
-        let marks = kino_agent::inspire::sound_marks(data_dir, sound_ids);
+        let marks = kino_agent::inspire::sound_marks(data_dir, project, sound_ids);
         self.sound_marks = Some(CachedSoundMarks {
+            project: project.to_string(),
             sound_ids: sound_ids.to_vec(),
             taste_stamp,
             record_stamps,
@@ -2956,7 +2961,12 @@ async fn build_workspace_snapshot_inner(
         viewer_comments = project_viewer_comments(&agent_state);
         stage_notes = project_stage_notes(&agent_state, meta.width, meta.height);
         reactions = project_reaction_marks(&agent_state);
-        studying = studying_view_cached(&mut bridge_state.studying_cache, data_dir, &agent_state);
+        studying = studying_view_cached(
+            &mut bridge_state.studying_cache,
+            data_dir,
+            &pid,
+            &agent_state,
+        );
 
         let thread = service
             .chat()
@@ -5203,16 +5213,12 @@ fn recent_call_chips(calls: &[kino_agent::crew::CrewCall], agent_id: &str) -> Ve
 const STUDYING_SAVED_SHOWN: usize = 4;
 
 /// What the agent studies: the newest turn's inspire finds, and the project's saved references.
-#[cfg(test)]
-fn studying_view(data_dir: &Path, agent_state: &AgentState) -> StudyingView {
-    studying_view_cached(&mut StudyingCache::default(), data_dir, agent_state)
-}
-
-/// Cached version of `studying_view` used on every bridge sync tick: reuses parsed reference
-/// records and strip paths keyed by file size/mtime so idle ticks perform zero extra JSON parses.
+/// Runs on every bridge sync tick: reuses parsed reference records and strip paths keyed by file
+/// size/mtime so idle ticks perform zero extra JSON parses.
 fn studying_view_cached(
     cache: &mut StudyingCache,
     data_dir: &Path,
+    project: &str,
     agent_state: &AgentState,
 ) -> StudyingView {
     let mut found: Vec<FoundRef> = agent_state
@@ -5262,7 +5268,7 @@ fn studying_view_cached(
         .map(|f| f.id.clone())
         .collect();
     if !sound_ids.is_empty() {
-        let marks = cache.sound_marks_for(data_dir, &sound_ids);
+        let marks = cache.sound_marks_for(data_dir, project, &sound_ids);
         for (found, (measured, taste)) in found.iter_mut().filter(|f| f.sound).zip(marks) {
             found.sound = measured;
             found.taste = taste;
@@ -5962,9 +5968,14 @@ mod tests {
             "duration": 2.0, "url": "", "state": "measured", "sound": { "peaks": [0.5],
             "peakAt": 0.1, "start": 0.0, "end": 1.0, "length": 1.0, "onsets": 1 } });
         fs::write(sounds.join("sssssssssss.json"), record.to_string()).expect("record");
-        let taste = json!({ "liked": [], "rejected": [{ "id": "yt:sssssssssss" }] });
+        let taste =
+            json!({ "liked": [], "rejected": [{ "id": "yt:sssssssssss", "project": "p1" }] });
         fs::write(temp.path.join("sound-taste.json"), taste.to_string()).expect("taste");
-        let view = studying_view(&temp.path, &state);
+        let mut cache = StudyingCache::default();
+        let view = studying_view_cached(&mut cache, &temp.path, "p1", &state);
+        // The no was said in p1: another project shows no mark, also right after p1 was shown.
+        let other = studying_view_cached(&mut cache, &temp.path, "p2", &state);
+        assert_eq!((other.found[0].sound, other.found[0].taste), (true, None));
         let found: Vec<(&str, bool, Option<bool>)> = view
             .found
             .iter()
@@ -7231,7 +7242,7 @@ mod tests {
         let canon_a = fs::canonicalize(&strip_a_path).expect("canon a");
         let canon_b = fs::canonicalize(&strip_b_path).expect("canon b");
         let mut cache = StudyingCache::default();
-        let first = studying_view_cached(&mut cache, &temp.path, &agent_state);
+        let first = studying_view_cached(&mut cache, &temp.path, "p1", &agent_state);
         assert_eq!(first.saved.len(), 2);
         // Saved refs are newest-first: file:bbb then file:aaa.
         assert_eq!(
@@ -7247,7 +7258,7 @@ mod tests {
         assert_eq!(cache.record_parses, 1);
 
         // Second tick with unchanged files does zero additional JSON parses!
-        let second = studying_view_cached(&mut cache, &temp.path, &agent_state);
+        let second = studying_view_cached(&mut cache, &temp.path, "p1", &agent_state);
         assert_eq!(second, first);
         assert_eq!(cache.record_parses, 1);
     }
