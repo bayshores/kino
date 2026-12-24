@@ -3745,3 +3745,22 @@ fn a_fade_out_is_named_for_the_way_it_goes() {
     let named = serde_json::to_value(&made.document.scenes[0].layers[0].animations).unwrap();
     assert_eq!(named[0]["name"], "Fade Out");
 }
+
+#[test]
+fn a_layer_op_without_a_layer_names_the_ones_there_are() {
+    let mut doc = create_document();
+    let mut title = create_layer_with_id(LayerType::Text, "t1");
+    title.name = "Title".into();
+    doc.scenes[0].layers = vec![title];
+    let op = json!({
+        "type": "update_layer",
+        "sceneId": doc.scenes[0].id,
+        "properties": { "opacity": 0.5 },
+    });
+    let refused = apply_operations(&doc, &[op], &OperationContext::default());
+    let why = refused.expect_err("no layer named").to_string();
+    assert!(
+        why.contains("update_layer does not say which layer") && why.contains("\"Title\""),
+        "{why}"
+    );
+}

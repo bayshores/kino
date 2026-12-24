@@ -43,10 +43,10 @@ use crate::helpers::{
     SoundLevelData, apply_json_patch_to_layer, apply_poses, apply_project_update,
     apply_style_text_range, board_span_before, color_filter_steps, convert_layer_to_shape,
     extract_focus_anchor, fit_new_text, follow_board_length, follow_clip_timing,
-    follow_last_layers, follow_scene_length, frame_shot, kept_waivers, normalize_letterbox_value,
-    normalize_scene_finish_value, normalize_shutter_angle, outline_text_layers, patch_text_layer,
-    refresh_behavior_links, script_patch, settle_deleted_moves, with_doodle, with_waiver,
-    without_waiver,
+    follow_last_layers, follow_scene_length, frame_shot, kept_waivers, no_layer_named,
+    normalize_letterbox_value, normalize_scene_finish_value, normalize_shutter_angle,
+    outline_text_layers, patch_text_layer, refresh_behavior_links, script_patch,
+    settle_deleted_moves, with_doodle, with_waiver, without_waiver,
 };
 use crate::masking::{create_mask, remove_masks, validate_mask_fields};
 use crate::stand::settle_stand;
@@ -1931,7 +1931,7 @@ fn apply_single_operation(
     let layer_id = op
         .get("layerId")
         .and_then(Value::as_str)
-        .ok_or_else(|| OpsError::Operation("Layer undefined was not found.".to_string()))?
+        .ok_or_else(|| no_layer_named(op_type, &document.scenes[scene_idx].layers))?
         .to_string();
     let layer_idx = document.scenes[scene_idx]
         .layers
