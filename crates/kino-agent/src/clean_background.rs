@@ -992,10 +992,11 @@ impl<'a> Work<'a> {
         if (0..bw * bh).any(|k| inside(k) && cells[k].1 == 0) {
             let open = |k: usize| frame[((b[1] + k / bw) * w + b[0] + k % bw) * 4 + 3] == OPEN;
             let known = |k: usize| open(k) || inside(k) && cells[k].1 > 0;
-            let value = (0..bw * bh).map(|k| match (inside(k), cells[k].1) {
-                (false, _) => own(k % bw, k / bw),
-                (true, 0) => [0.0; 3],
-                (true, _) => cells[k].0,
+            // Who stands beside the hole adds nothing (`spread` wants a value times its weight).
+            let value = (0..bw * bh).map(|k| match (known(k), inside(k)) {
+                (false, _) => [0.0; 3],
+                (true, false) => own(k % bw, k / bw),
+                (true, true) => cells[k].0,
             });
             let weight = (0..bw * bh).map(|k| if known(k) { 1.0 } else { 0.0 });
             let smooth = spread(value.collect(), weight.collect(), bw, bh);
@@ -1512,6 +1513,23 @@ mod tests {
         assert_eq!(bad(190, 230, [200, 20, 10]), 0, "the other person changed");
         assert_eq!(bad(130, 190, [90, 90, 90]), 0, "the figure is not gone");
         assert_eq!(hidden, 0, "the model saw the other person");
+
+        // Without the model the hole is a smooth mix of the wall, and the person adds nothing to it.
+        let folder = std::env::temp_dir().join(format!("kino-beside-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let painter = |_: usize, _: usize, _: &[u8], _: &[bool]| Err("no model".to_string());
+        let mut mixed = Vec::new();
+        let mut backdrop = Backdrop::new(W, H, folder.join("frames"), Box::new(painter));
+        let frame = holed(&bgra, &matte, W, H);
+        backdrop.push(&frame, &mut mixed).unwrap();
+        backdrop.shot_ends(&mut mixed).unwrap();
+        drop(backdrop);
+        std::fs::remove_dir_all(&folder).unwrap();
+        let most = (mixed.as_chunks::<4>().0.iter().enumerate())
+            .filter(|(k, _)| within(*k, 130, 190))
+            .flat_map(|(_, p)| p[..3].iter().map(|c| c.abs_diff(90)))
+            .max();
+        assert!(most < Some(4), "the mix is off by {most:?}");
     }
 
     #[test]
