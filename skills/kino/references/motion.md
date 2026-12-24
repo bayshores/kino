@@ -90,6 +90,18 @@ Camera rules read the model at 30 samples a second (no render).
 - A final render's receipt lists the file's stills (0.5 s+) and one-way brightness jumps off
   the scene's cuts and transitions.
 
+## A fast move that flashes
+
+Big letters, stripes, windows or pages that rush past can flash: every spot on the screen keeps going light
+and dark. More than 3 times a second can set off a seizure. The count is the speed divided by one part and
+its gap: stripes of 150 px with gaps of 150 px may go 1000 px a second, not 1100.
+
+- Count it yourself for layers that slide. `check` measures programs, clips, cuts and what blinks, not a move.
+- It helps to go slower, or to bring the two sides closer in brightness: black over gray (#808080), or light gray
+  (#CCCCCC) over near white. Parts and gaps under about 120 px together (at 1080p) blend and do not count.
+- It does not help to blur the move, or to make the gaps narrow: 30 px gaps still flash 6 times a second
+  at 1800 px a second.
+
 ## Inside the clip (warnings; each clip rendered alone, small)
 
 - `source_jump`: a flash frame or camera jump in the file within 0.25 s of a clip's start or
