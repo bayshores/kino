@@ -185,6 +185,16 @@ impl Set {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn a_shoot_off_macos_says_so_before_anyone_is_asked() {
+    let mut set = Set::new("shoot-not-here").await;
+    set.svc = set.ws.service(); // without the stand-in browser
+    let shoot = json!({ "step": "shoot", "url": "localhost:3000", "clips": ["Export it"] });
+    let no = set.refused(shoot).await;
+    assert!(no.contains("Filming is not on this system yet"), "{no}");
+}
+
 /// Each address is asked once, a risky button each time, and kino's own address never opens.
 #[tokio::test]
 async fn a_shoot_asks_for_each_address_and_each_risky_press() {

@@ -1896,3 +1896,16 @@ async fn piece_zip_rejects_over_400_media_and_agent_rebuilds_corrupt_recent_deck
     assert_eq!((both.stops.len(), both.next_stop), (1, 2));
     assert_eq!(both.stop_asking, Some(json!(false)));
 }
+
+#[tokio::test]
+async fn media_records_list_in_the_same_order_on_every_system() {
+    let temp = TempDir::new("kino-store-media-order");
+    let media = MediaLibrary::open(temp.0.join("media")).expect("open media");
+    let ids: Vec<String> = (10..30).map(|n| format!("{n}.png")).collect();
+    for id in ids.iter().rev() {
+        let record = serde_json::from_value(serde_json::json!({ "id": id })).unwrap();
+        media.write_record(id, &record).await.unwrap();
+    }
+    let listed = media.read_all_records().unwrap();
+    assert_eq!(listed.into_iter().map(|r| r.id).collect::<Vec<_>>(), ids);
+}

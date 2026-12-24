@@ -12,6 +12,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "macos")]
 use gpui::WindowBackgroundAppearance;
 
 use crate::PlatformError;
@@ -922,6 +923,7 @@ pub fn supports_liquid_glass() -> bool {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// Resolves the window material and corresponding GPUI `WindowBackgroundAppearance`.
 ///
 /// Always falls back to `Opaque` when `reduce_transparency` is `true`, otherwise selects
@@ -932,6 +934,7 @@ pub fn resolve_window_material(
     resolve_window_material_with(reduce_transparency, supports_liquid_glass())
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn resolve_window_material_with(
     reduce_transparency: bool,
     has_liquid_glass: bool,
@@ -1313,6 +1316,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn window_material_honors_reduce_transparency_and_tahoe_glass_probe() {
         assert_eq!(

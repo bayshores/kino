@@ -577,10 +577,14 @@ pub(crate) fn helper_binary(svc: &AgentService, kind: HelperKind) -> Result<Path
     let found =
         || HelperDiscovery::for_current_process(svc.config().repo_root.clone()).resolve(kind);
     chosen.or_else(found).ok_or_else(|| {
-        wrong(format!(
-            "The {} helper is missing from this kino; reinstall the app.",
-            kind.binary_name()
-        ))
+        wrong(if cfg!(target_os = "macos") {
+            format!(
+                "The {} helper is missing from this kino; reinstall the app.",
+                kind.binary_name()
+            )
+        } else {
+            "Filming is not on this system yet.".into()
+        })
     })
 }
 

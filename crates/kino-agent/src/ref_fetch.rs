@@ -18,9 +18,17 @@ use kino_render_gpu::FfmpegPipeConfig;
 use crate::references::{RefRecord, measure_file};
 
 /// Error message returned when yt-dlp is not installed.
+#[cfg(target_os = "macos")]
 pub(crate) const NO_YTDLP: &str = "yt-dlp is not installed, so kino cannot search YouTube. Install it (brew install yt-dlp) or set KINO_YTDLP to its path.";
+/// Error message returned when yt-dlp is not installed.
+#[cfg(not(target_os = "macos"))]
+pub(crate) const NO_YTDLP: &str = "yt-dlp is not installed, so kino cannot search YouTube. Install it (with your package manager or from github.com/yt-dlp/yt-dlp) or set KINO_YTDLP to its path.";
 /// Added to a failed download when kino found no JavaScript runtime for yt-dlp.
+#[cfg(target_os = "macos")]
 pub(crate) const NO_JS_RUNTIME: &str = "yt-dlp needs a JavaScript runtime (deno, node or bun) to download from YouTube, and kino found none. Install deno (brew install deno) or set KINO_YTDLP_JS to one.";
+/// Added to a failed download when kino found no JavaScript runtime for yt-dlp.
+#[cfg(not(target_os = "macos"))]
+pub(crate) const NO_JS_RUNTIME: &str = "yt-dlp needs a JavaScript runtime (deno, node or bun) to download from YouTube, and kino found none. Install deno (from deno.com) or set KINO_YTDLP_JS to one.";
 pub(crate) const BOT_CHECK: &str = "YouTube asked to sign in to prove this is not a bot. kino never signs in or sends cookies, so it cannot read this video's cuts from this network now.";
 /// The part of each video kino measures, the picture height it asks for first, and the most it
 /// ever takes.

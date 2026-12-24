@@ -1,6 +1,6 @@
 # Runs formatting, zero-em-dash, repo-rules, code-health and unused-dependency
-# guards, clippy, cross-platform core tests, macOS GPU/audio/ML/agent tests, MCP token-budget checks, and
-# headless Metal GPUI snapshot tests on pushes and pull requests.
+# guards, clippy, cross-platform core tests, macOS GPU/audio/ML/agent tests, MCP token-budget checks,
+# the Linux command line, and headless Metal GPUI snapshot tests on pushes and pull requests.
 name: CI
 
 on:
@@ -381,3 +381,111 @@ jobs:
           path: ${{ runner.temp }}/kino-gpui-snapshots
           if-no-files-found: ignore
           retention-days: 7
+
+  # The command line and MCP server on Linux: a real render with pictures, a clip and sound
+  # (software Vulkan), then the tests of the crates that drive it.
+  cli-linux:
+    name: cli (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install FFmpeg, software Vulkan and ALSA headers
+        # A package mirror can stop answering: give up on a stalled connection and try again.
+        run: |
+          apt() { sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 "$@"; }
+          apt update
+          apt install -y --no-install-recommends \
+            ffmpeg mesa-vulkan-drivers libvulkan1 libasound2-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cli-linux
+          cache-on-failure: true
+
+      - name: Build kino-cli
+        run: cargo build --locked -p kino-cli
+
+      - name: Render a project with pictures, a clip and sound, and check the MP4
+        run: |
+          kino() { ./target/debug/kino --data-dir "$RUNNER_TEMP/data" "$@"; }
+          media="$RUNNER_TEMP/media"
+          mkdir -p "$media"
+          make() { ffmpeg -v error -f lavfi "$@"; }
+          make -i sine=frequency=440:duration=2 "$media/tone.wav"
+          make -i testsrc2=s=128x72:r=30:d=2 -c:v libx264 -pix_fmt yuv420p "$media/clip.mp4"
+          make -i color=c=0x0000ff:s=128x72 -frames:v 1 "$media/picture.gif"
+          # The import answer names the file as the project keeps it.
+          bring() {
+            kino project import "$media/$1" > "$media/$1.txt"
+            grep -om1 '/api/media/[0-9a-f-]*\.[a-z0-9]*' "$media/$1.txt" | head -n 1
+          }
+
+          kino project create id=linux-demo "name=Linux demo" width=640 height=360 duration=2
+          tone=$(bring tone.wav)
+          clip=$(bring clip.mp4)
+          picture=$(bring picture.gif)
+          kino edit '[
+            {"op":"add_layer","layerType":"rectangle","name":"box","properties":{"x":40,"y":60,"width":200,"height":200,"fill":"#ff5500"}},
+            {"op":"add_layer","layerType":"text","name":"title","properties":{"text":"Linux","x":280,"y":120,"width":320,"height":120,"fontSize":80,"fill":"#111111"}},
+            {"op":"add_layer","layerType":"image","name":"picture","properties":{"src":"'"$picture"'","x":460,"y":16,"width":128,"height":72}},
+            {"op":"add_layer","layerType":"video","name":"clip","properties":{"src":"'"$clip"'","x":460,"y":272,"width":128,"height":72,"mediaSourceDuration":2}},
+            {"op":"add_layer","layerType":"audio","name":"tone","properties":{"src":"'"$tone"'","mediaSourceDuration":2}}
+          ]'
+          kino render start quality=final "out=$RUNNER_TEMP/out" wait=true
+
+          python3 - "$RUNNER_TEMP/out/linux-demo.mp4" "$media/clip.mp4" <<'PY'
+          import re, subprocess, sys
+          film, clip = sys.argv[1:]
+
+          def run(*args):
+              return subprocess.run(args, check=True, capture_output=True)
+
+          def stream(kind, fields):
+              return run("ffprobe", "-v", "error", "-select_streams", kind, "-count_frames",
+                         "-show_entries", "stream=" + fields, "-of", "csv=p=0", film).stdout.decode().strip()
+
+          def color(x, y, file=film):
+              frame = run("ffmpeg", "-v", "error", "-ss", "1", "-i", file, "-frames:v", "1",
+                          "-vf", f"crop=8:8:{x}:{y},scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-")
+              return tuple(frame.stdout[:3])
+
+          video = stream("v:0", "codec_name,width,height,nb_read_frames")
+          assert video == "h264,640,360,60", f"video stream: {video}"
+          sound = stream("a:0", "codec_type")
+          assert sound == "audio", f"no audio stream: {sound!r}"
+          heard = run("ffmpeg", "-i", film, "-vn", "-af", "volumedetect", "-f", "null", "-").stderr.decode()
+          loudest = float(re.search(r"max_volume: (-?[\d.]+) dB", heard).group(1))
+          assert loudest > -40, f"the sound is silent: max {loudest} dB"
+          # The middle of the box, the GIF and the clip.
+          for name, at, want in [("box", (136, 156), (255, 85, 0)), ("GIF", (520, 48), (0, 0, 255)),
+                                 ("clip", (520, 304), color(60, 32, clip))]:
+              got = color(*at)
+              assert all(abs(a - b) < 40 for a, b in zip(got, want)), f"{name}: color {got}, wanted {want}"
+          print("video", video, "| max volume", loudest, "dB | colors match")
+          PY
+
+      - name: MCP server lists the ten tools
+        run: |
+          {
+            echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
+            echo '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+            echo '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+            sleep 5
+          } | ./target/debug/kino --data-dir "$RUNNER_TEMP/data" mcp > "$RUNNER_TEMP/mcp.jsonl"
+          python3 - "$RUNNER_TEMP/mcp.jsonl" <<'PY'
+          import json, sys
+          replies = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+          names = [t["name"] for t in next(r for r in replies if r.get("id") == 2)["result"]["tools"]]
+          print(len(names), names)
+          sys.exit(0 if len(names) == 10 else 1)
+          PY
+
+      - name: Test platform, MCP, CLI and the agent
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked --no-fail-fast -p kino-platform -p kino-mcp -p kino-cli
+          cargo test --locked --no-fail-fast -p kino-agent --lib --test '*'

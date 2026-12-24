@@ -597,7 +597,11 @@ pub(crate) fn text_helper(repo_root: Option<PathBuf>) -> Result<PathBuf, String>
     }
     let Some(helper) = HelperDiscovery::for_current_process(repo_root).resolve(HelperKind::Measure)
     else {
-        return Err("the kino-measure helper is not built (npm run desktop:tools, or install the Xcode command line tools)".into());
+        return Err(if cfg!(target_os = "macos") {
+            "the kino-measure helper is not built (npm run desktop:tools, or install the Xcode command line tools)".into()
+        } else {
+            "reading text in pictures is not on this system yet".into()
+        });
     };
     static ABLE: OnceLock<Mutex<HashMap<PathBuf, Result<bool, String>>>> = OnceLock::new();
     let able = ABLE.get_or_init(Mutex::default);
