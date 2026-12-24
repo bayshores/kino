@@ -21,6 +21,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
 use crate::PlatformError;
+use crate::shared_region::PictureShelf;
 
 /// Default script load + `setup(layer)` timeout (5000 ms).
 pub const DEFAULT_SETUP_TIMEOUT_MS: u64 = 5_000;
@@ -96,6 +97,17 @@ pub struct MountScriptResult {
     pub total_ms: f64,
 }
 
+/// What an image or video input shows at a frame's time: RGBA pixels, colors not multiplied by
+/// their alpha.
+#[derive(Clone, Debug)]
+pub struct InputPicture {
+    pub key: String,
+    pub size: (u32, u32),
+    pub rgba: Arc<Vec<u8>>,
+    /// Changes when the pixels do: a picture the script already has is not sent again.
+    pub stamp: u64,
+}
+
 /// Request to draw a single deterministic frame at `time`.
 #[derive(Clone, Debug)]
 pub struct DrawFrameRequest {
@@ -109,6 +121,8 @@ pub struct DrawFrameRequest {
     pub width: u32,
     pub height: u32,
     pub values: Map<String, Value>,
+    /// The pictures of the image and video inputs at this time.
+    pub pictures: Vec<InputPicture>,
     pub readback: Option<String>,
     pub draw_ms: Option<u64>,
 }
@@ -128,6 +142,7 @@ impl DrawFrameRequest {
             width,
             height,
             values: Map::new(),
+            pictures: Vec::new(),
             readback: Some("auto".into()),
             draw_ms: None,
         }
@@ -389,6 +404,7 @@ struct HostProcess {
     stdout: BufReader<ChildStdout>,
     ready: ScriptHostReadyInfo,
     shm_reader: ShmFrameReader,
+    shelf: PictureShelf,
     next_id: u64,
 }
 
@@ -470,6 +486,7 @@ impl HostProcess {
             stdout: reader,
             ready,
             shm_reader: ShmFrameReader::new(),
+            shelf: PictureShelf::default(),
             next_id: 1,
         })
     }
@@ -769,6 +786,7 @@ impl ScriptHost for WkWebViewScriptHost {
 
             let mut guard = self.state.lock().await;
             let proc = Self::ensure_running(&self.config, &mut guard).await?;
+            payload.insert("pictures".into(), proc.shelf.lay_out(&request.pictures)?);
             let reply = match proc
                 .send_and_recv(payload, parent_timeout, "script draw")
                 .await
@@ -868,97 +886,10 @@ impl ScriptHost for WkWebViewScriptHost {
     }
 }
 
-/// Shared memory a test writes the way a helper does; gone when dropped.
-#[cfg(all(test, unix))]
-pub(crate) struct TestRegion {
-    pub(crate) name: String,
-    pub(crate) ptr: *mut u8,
-    len: usize,
-}
-
-// SAFETY: the memory is made to be shared; tests order their own writes.
-#[cfg(all(test, unix))]
-unsafe impl Sync for TestRegion {}
-
-#[cfg(all(test, unix))]
-impl TestRegion {
-    pub(crate) fn create(tag: &str, len: usize) -> Self {
-        unsafe extern "C" {
-            fn shm_open(
-                name: *const std::ffi::c_char,
-                oflag: std::ffi::c_int,
-                ...
-            ) -> std::ffi::c_int;
-            fn ftruncate(fd: std::ffi::c_int, length: i64) -> std::ffi::c_int;
-            fn mmap(
-                addr: *mut std::ffi::c_void,
-                len: usize,
-                prot: std::ffi::c_int,
-                flags: std::ffi::c_int,
-                fd: std::ffi::c_int,
-                offset: i64,
-            ) -> *mut std::ffi::c_void;
-            fn close(fd: std::ffi::c_int) -> std::ffi::c_int;
-        }
-        // The one flag here whose number differs: Linux reads 0x200 as "empty the file".
-        const O_CREAT: std::ffi::c_int = if cfg!(target_os = "macos") {
-            0x0200
-        } else {
-            0x40
-        };
-        const O_RDWR: std::ffi::c_int = 0x0002;
-        const PROT_READ_WRITE: std::ffi::c_int = 1 | 2;
-        const MAP_SHARED: std::ffi::c_int = 1;
-
-        let name = format!("/kino_test_{tag}_{}", std::process::id());
-        let c_name = CString::new(name.as_str()).unwrap();
-        // SAFETY: plain libc calls on a new region of `len` bytes, each checked.
-        unsafe {
-            let fd = shm_open(c_name.as_ptr(), O_CREAT | O_RDWR, 0o600 as std::ffi::c_uint);
-            assert!(
-                fd >= 0,
-                "shm_open failed: {}",
-                std::io::Error::last_os_error()
-            );
-            assert_eq!(ftruncate(fd, len as i64), 0);
-            let ptr = mmap(
-                std::ptr::null_mut(),
-                len,
-                PROT_READ_WRITE,
-                MAP_SHARED,
-                fd,
-                0,
-            );
-            assert!(!ptr.is_null() && ptr as isize != -1);
-            close(fd);
-            Self {
-                name,
-                ptr: ptr as *mut u8,
-                len,
-            }
-        }
-    }
-}
-
-#[cfg(all(test, unix))]
-impl Drop for TestRegion {
-    fn drop(&mut self) {
-        unsafe extern "C" {
-            fn munmap(addr: *mut std::ffi::c_void, len: usize) -> std::ffi::c_int;
-            fn shm_unlink(name: *const std::ffi::c_char) -> std::ffi::c_int;
-        }
-        let name = CString::new(self.name.as_str()).unwrap();
-        // SAFETY: `ptr` and `len` come from `create`.
-        unsafe {
-            munmap(self.ptr as *mut _, self.len);
-            shm_unlink(name.as_ptr());
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shared_region::SharedRegion;
 
     #[test]
     fn base64_encodes_model_bytes_correctly() {
@@ -973,7 +904,7 @@ mod tests {
     #[test]
     fn posix_shm_frame_reader_roundtrips_rgba_pixels() {
         let pixel_bytes: Vec<u8> = vec![255, 0, 128, 255, 10, 20, 30, 255, 1, 2, 3, 4, 9, 8, 7, 6];
-        let region = TestRegion::create("rgba", 4096);
+        let region = SharedRegion::create("/kino_test_rgba", 4096).unwrap();
         // SAFETY: the region is 4096 bytes, more than the pixels.
         unsafe {
             std::ptr::copy_nonoverlapping(pixel_bytes.as_ptr(), region.ptr, pixel_bytes.len());

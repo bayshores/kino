@@ -67,7 +67,11 @@ Its value is an imported video's `src`. Each draw, `frame.values.<key>` is the p
 file's second `from + frame.time` (`from` is an input field, default 0) as an `ImageBitmap`, or
 `null` with no file. It is silent, holds its last frame at the end, and is only valid during
 that draw: give it to the texture again every draw, never keep it. A bitmap ignores `flipY`,
-so turn the surface over as the example does.
+so turn the surface over as the example does. An `image` input gives a still the same way. Both
+keep their own shape, 1920 px on the long side at most.
+
+To make a 3D object belong in a shot, give the shot's own clip as a `video` input and use it as
+what the object reflects (`from`: the clip layer's `mediaStart`), under a camera from `track`.
 
 ## Example: a camera that flies past two screens
 

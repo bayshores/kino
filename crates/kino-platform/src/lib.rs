@@ -22,6 +22,7 @@ pub mod permissions;
 mod resources;
 pub mod script_host;
 mod serve_session;
+mod shared_region;
 pub mod shell;
 pub mod update_package;
 pub mod updater;
@@ -95,8 +96,8 @@ pub use permissions::{
 };
 pub use resources::{discover_asset, resources_dir, resources_dir_of};
 pub use script_host::{
-    DrawFrameRequest, DrawFrameResult, MountScriptRequest, MountScriptResult, ScriptHost,
-    ScriptHostConfig, WkWebViewScriptHost,
+    DrawFrameRequest, DrawFrameResult, InputPicture, MountScriptRequest, MountScriptResult,
+    ScriptHost, ScriptHostConfig, WkWebViewScriptHost,
 };
 #[cfg(target_os = "macos")]
 pub use shell::resolve_window_material;

@@ -249,6 +249,7 @@ func buildFrameHtml(frameToken: String) -> String {
   function unmount() {
     stopTimers();
     if (mounted) {
+      for (const { bitmap } of mounted.pictures.values()) bitmap.close();
       if (mounted.kind === "webgl" || mounted.kind === "webgl2") {
         try { mounted.context?.getExtension?.("WEBGL_lose_context")?.loseContext(); } catch {}
       }
@@ -317,6 +318,7 @@ func buildFrameHtml(frameToken: String) -> String {
       pixelWidth,
       pixelHeight,
       models: frozenModels,
+      pictures: new Map(),
       readBuf: null,
       scratchCanvas: null,
       scratchCtx: null
@@ -388,6 +390,25 @@ func buildFrameHtml(frameToken: String) -> String {
     return await resp.json();
   }
 
+  // The pictures of the image and video inputs as ImageBitmaps, read again only when they change.
+  async function readPictures(state, pictures) {
+    const read = {};
+    for (const { key, width, height, stamp } of pictures) {
+      let kept = state.pictures.get(key);
+      if (!kept || kept.stamp !== stamp || kept.bitmap.width === 0) {
+        const answer = await realFetch(`kino-script://app/picture?key=${encodeURIComponent(key)}&token=${TOKEN}`);
+        if (!answer.ok) throw new Error(`The picture of input "${key}" could not be read.`);
+        const pixels = new Uint8ClampedArray(await answer.arrayBuffer());
+        const bitmap = await createImageBitmap(new ImageData(pixels, width, height));
+        if (kept) kept.bitmap.close();
+        kept = { stamp, bitmap };
+        state.pictures.set(key, kept);
+      }
+      read[key] = kept.bitmap;
+    }
+    return read;
+  }
+
   async function handleDraw(msg) {
     const tTotal0 = realPerfNow();
     const { id, frame, readback = "auto" } = msg;
@@ -400,7 +421,13 @@ func buildFrameHtml(frameToken: String) -> String {
     clock = time * 1000;
     restartRandom();
 
-    const values = Object.assign({}, frame.values || {}, state.models);
+    let pictures;
+    try {
+      pictures = await readPictures(state, msg.pictures || []);
+    } catch (err) {
+      return sendNative(failObj(id, err, "draw", time));
+    }
+    const values = Object.assign({}, frame.values || {}, state.models, pictures);
     const given = Object.freeze(Object.assign({}, frame, {
       values: Object.freeze(values),
       pixelRatio: state.pixelRatio
@@ -545,6 +572,8 @@ final class KinoSchemeHandler: NSObject, WKURLSchemeHandler {
   var libCache: [String: Data] = [:]
   var blockedUrls: [String] = []
   var lastFrameWriteMs: Double = 0
+  /// The pictures of the frame being drawn: key, size and the shared memory they are in.
+  var pictures: [[String: Any]] = []
   var lastReceivedBytes: Int = 0
 
   init(frameHtml: String, libsDir: URL, frameToken: String, shmBuffer: SharedFrameBuffer) {
@@ -589,6 +618,22 @@ final class KinoSchemeHandler: NSObject, WKURLSchemeHandler {
     }
   }
 
+  /// What kino put in shared memory for the frame being drawn, copied out.
+  private func readPicture(_ picture: [String: Any]) -> Data? {
+    guard let name = picture["shm"] as? String,
+          let width = picture["width"] as? Int, let height = picture["height"] as? Int,
+          width > 0, height > 0, width <= 16384, height <= 16384 else { return nil }
+    let count = width * height * 4
+    let fd = darwin_shm_open(name, O_RDONLY, 0)
+    guard fd >= 0 else { return nil }
+    defer { close(fd) }
+    var facts = stat()
+    guard fstat(fd, &facts) == 0, facts.st_size >= off_t(count),
+          let mapped = mmap(nil, count, PROT_READ, MAP_SHARED, fd, 0), mapped != MAP_FAILED else { return nil }
+    defer { munmap(mapped, count) }
+    return Data(bytes: mapped, count: count)
+  }
+
   private func extractBody(from request: URLRequest) -> Data? {
     if let body = request.httpBody, !body.isEmpty {
       return body
@@ -631,6 +676,18 @@ final class KinoSchemeHandler: NSObject, WKURLSchemeHandler {
 
     if method == "GET", let libData = libCache[path] {
       respond(task: urlSchemeTask, url: url, status: 200, mime: "text/javascript; charset=utf-8", body: libData, csp: nil)
+      return
+    }
+
+    if path == "/picture" && method == "GET" {
+      let asked = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+      let named = { (name: String) in asked.first(where: { $0.name == name })?.value }
+      let picture = named("token") == frameToken ? pictures.first { $0["key"] as? String == named("key") } : nil
+      guard let picture, let pixels = readPicture(picture) else {
+        respond(task: urlSchemeTask, url: url, status: 404, mime: "text/plain", body: Data(), csp: nil)
+        return
+      }
+      respond(task: urlSchemeTask, url: url, status: 200, mime: "application/octet-stream", body: pixels, csp: nil)
       return
     }
 
@@ -891,7 +948,13 @@ final class ScriptHostController: NSObject, WKScriptMessageHandler, WKNavigation
       return
     }
 
-    guard let jsonData = try? JSONSerialization.data(withJSONObject: req, options: []),
+    // The page asks for its pictures by key: where they are is not its business.
+    var told = req
+    let pictures = req["pictures"] as? [[String: Any]] ?? []
+    schemeHandler?.pictures = pictures
+    told["pictures"] = pictures.map { $0.filter { $0.key != "shm" } }
+
+    guard let jsonData = try? JSONSerialization.data(withJSONObject: told, options: []),
           let jsonStr = String(data: jsonData, encoding: .utf8) else {
       finishActive(["id": id, "ok": false, "message": "Failed to serialize request"])
       return

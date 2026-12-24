@@ -6,7 +6,8 @@
 //! time -> `draw` builds what the script's `draw(frame)` receives
 //! -> a frame drawn before comes from the cache -> else one job goes to the host thread, which
 //! mounts the script again only when its text, size or files changed, draws the frame and hands
-//! the RGBA pixels back.
+//! the RGBA pixels back. Image and video inputs go along with the job as the picture their file
+//! shows at that time.
 //!
 //! Check draws them too where nothing else moves ([`CheckScriptPictures`]): a still picture is a
 //! held frame, a changing one counts as motion for `held_static`.
@@ -26,7 +27,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use kino_platform::{
-    DrawFrameRequest, DrawFrameResult, MountScriptRequest, PlatformError, ScriptHost,
+    DrawFrameRequest, DrawFrameResult, InputPicture, MountScriptRequest, PlatformError, ScriptHost,
     ScriptHostConfig, WkWebViewScriptHost,
 };
 use kino_quality::script_motion::{SCRIPT_MOTION_STEP, ScriptChanges, ScriptPictures};
@@ -36,6 +37,8 @@ use kino_store::{MediaLibrary, parse_media_source};
 use lru::LruCache;
 use serde_json::{Map, Value, json};
 
+use crate::stage_media::StageMedia;
+
 /// Drawn frames kept in memory, oldest use dropped first. Keyed by the script, its size, its
 /// files and the whole frame it was given (time and values), so a changed layer never hits.
 const CACHE_BYTES: usize = 96 * 1024 * 1024;
@@ -43,6 +46,18 @@ const CACHE_BYTES: usize = 96 * 1024 * 1024;
 const IDLE_CLOSE: Duration = Duration::from_secs(60);
 /// A script draws at most this many pixels per layer pixel (the original's MAX_PIXEL_RATIO).
 const MAX_PIXEL_RATIO: f64 = 8.0;
+
+/// An image or video input: the script gets its picture at each frame's time.
+#[derive(Clone, Debug, Hash)]
+struct Film {
+    key: String,
+    src: String,
+    is_video: bool,
+    /// The file's second (its bits) that the layer's own second 0 shows.
+    from: u64,
+    /// The file's size and modified time.
+    file: (u64, Option<SystemTime>),
+}
 
 /// What a script layer needs beyond its render node, read once per document (`StageMedia::prepare`).
 #[derive(Clone, Debug, Default)]
@@ -54,6 +69,8 @@ pub(crate) struct ScriptLayer {
     scene_duration: f64,
     /// Model and Rive inputs: key, file, and the file's size and modified time.
     files: Vec<(String, PathBuf, u64, Option<SystemTime>)>,
+    /// Image and video inputs.
+    films: Vec<Film>,
     /// The layer itself when it stands in a filmed place: its camera changes from frame to frame.
     filmed: Option<Layer>,
     /// Why it cannot be drawn here, said instead of drawing.
@@ -72,7 +89,7 @@ impl ScriptLayer {
                 .filter(|src| !src.is_empty())
                 .map(str::to_string)
         };
-        let mut files = Vec::new();
+        let (mut files, mut films) = (Vec::new(), Vec::new());
         let mut refused = None;
         for input in &inputs {
             let key = input.get("key").and_then(Value::as_str).unwrap_or_default();
@@ -89,13 +106,23 @@ impl ScriptLayer {
                         "its model input \"{key}\" is {src}, and a script layer's 3D library reads only .glb models. A GPU program takes this file: models:{{thing:\"{src}\"}}"
                     ));
                 }
-                "model" | "rive" => {
+                "model" | "rive" | "image" | "video" => {
                     let Some(media) = parse_media_source(&src) else {
                         refused = Some(format!("{src} is not a file in kino's media library"));
                         continue;
                     };
                     let path = library.media_path(&media.id);
                     match std::fs::metadata(&path) {
+                        Ok(facts) if matches!(kind, "image" | "video") => {
+                            let from = input.get("from").and_then(Value::as_f64).unwrap_or(0.0);
+                            films.push(Film {
+                                key: key.to_string(),
+                                src,
+                                is_video: kind == "video",
+                                from: from.max(0.0).to_bits(),
+                                file: (facts.len(), facts.modified().ok()),
+                            });
+                        }
                         Ok(facts) => {
                             files.push((key.to_string(), path, facts.len(), facts.modified().ok()))
                         }
@@ -103,11 +130,6 @@ impl ScriptLayer {
                             refused = Some(format!("{src} is missing from kino's media library"));
                         }
                     }
-                }
-                "image" | "video" => {
-                    refused = Some(format!(
-                        "its {kind} input \"{key}\" cannot be drawn by this kino yet (Canvas2D, 3D model and Rive inputs can)"
-                    ));
                 }
                 _ => {}
             }
@@ -118,6 +140,7 @@ impl ScriptLayer {
             hidden: kino_anim::evaluate::hidden_ranges(&layer.animations, scene.duration),
             scene_duration: scene.duration,
             files,
+            films,
             filmed: (layer.pin.as_ref())
                 .is_some_and(|p| p.camera.is_some())
                 .then(|| layer.clone()),
@@ -130,6 +153,7 @@ impl ScriptLayer {
 pub(crate) fn draw(
     layer: &ScriptLayer,
     ask: &ScriptFrameAsk<'_>,
+    media: &StageMedia,
 ) -> Result<ExternalRgbaFrame, String> {
     if let Some(reason) = &layer.refused {
         return Err(reason.clone());
@@ -144,14 +168,28 @@ pub(crate) fn draw(
     }
     let mount_key = mount_hash.finish();
     let mut frame_hash = DefaultHasher::new();
-    (mount_key, frame.to_string()).hash(&mut frame_hash);
+    (mount_key, frame.to_string(), &layer.films).hash(&mut frame_hash);
     let frame_key = frame_hash.finish();
 
     if let Some(done) = cache().get(&frame_key) {
         return Ok(done.clone());
     }
+    let time = frame["time"].as_f64().unwrap_or(0.0);
+    let mut pictures = Vec::new();
+    for film in &layer.films {
+        let owner = format!("{} {}", ask.layer_id, film.key);
+        let at = f64::from_bits(film.from) + time;
+        let shown = media.input_picture(&owner, &film.src, film.is_video, at)?;
+        pictures.push(InputPicture {
+            key: film.key.clone(),
+            size: (shown.width, shown.height),
+            stamp: shown.content_hash,
+            rgba: shown.rgba,
+        });
+    }
     let (reply, answer) = mpsc::sync_channel(1);
     let job = Job {
+        pictures,
         mount_key,
         mount: MountSpec {
             script: ask.script.to_string(),
@@ -205,6 +243,7 @@ pub(crate) fn draw_once(
     (&script, width, height, &bytes).hash(&mut hash);
     let (reply, answer) = mpsc::sync_channel(1);
     let job = Job {
+        pictures: Vec::new(),
         mount_key: hash.finish(),
         mount: MountSpec {
             script,
@@ -286,6 +325,7 @@ impl ScriptPictures for CheckScriptPictures {
                 Some((id.as_str(), ScriptLayer::of(layer, scene, &self.media)))
             })
             .collect();
+        let films = StageMedia::new(&self.media);
         let mut changes = ScriptChanges::new();
         let mut before: HashMap<&str, (f64, ExternalRgbaFrame)> = HashMap::new();
         for &time in times {
@@ -319,7 +359,7 @@ impl ScriptPictures for CheckScriptPictures {
                             pixel_ratio: (size * scale).round().max(1.0) / size,
                             values: &values,
                         };
-                        draw(layer, &ask).ok()
+                        draw(layer, &ask, &films).ok()
                     });
                 let Some(picture) = picture else {
                     before.remove(id);
@@ -396,8 +436,11 @@ fn frame_for(layer: &ScriptLayer, ask: &ScriptFrameAsk<'_>) -> Value {
         let Some(value) = ask.values.get(key) else {
             continue;
         };
-        let color = input.get("type").and_then(Value::as_str) == Some("color");
+        let kind = input.get("type").and_then(Value::as_str);
+        let color = kind == Some("color");
         let value = match value.as_str() {
+            // The host puts the picture in its place.
+            _ if matches!(kind, Some("image" | "video")) => Value::Null,
             Some(hex) if color => color_value(hex),
             _ => value.clone(),
         };
@@ -520,6 +563,7 @@ impl MountSpec {
 }
 
 struct Job {
+    pictures: Vec<InputPicture>,
     mount_key: u64,
     mount: MountSpec,
     frame: Value,
@@ -650,6 +694,7 @@ fn serve(jobs: &mpsc::Receiver<Job>, config: ScriptHostConfig) {
             }
             let mut ask = draw_request(&job.frame, time);
             ask.draw_ms = job.limit_ms;
+            ask.pictures.clone_from(&job.pictures);
             drawn = runtime
                 .block_on(host.draw(ask))
                 .map_err(|e| said(e, Some(time)));
@@ -696,6 +741,8 @@ fn said(error: PlatformError, time: Option<f64>) -> String {
     }
 }
 
+#[cfg(test)]
+mod call_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
