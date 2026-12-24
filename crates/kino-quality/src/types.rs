@@ -980,7 +980,7 @@ pub struct MediaSize {
     pub is_screenshot: bool,
 }
 
-/// Hold pattern metadata for drawn / anime footage (`ctx.mediaHolds`).
+/// Hold pattern metadata for drawn footage (`ctx.mediaHolds`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MediaHolds {
     pub frames: u32,

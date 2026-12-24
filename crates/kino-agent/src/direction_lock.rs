@@ -87,7 +87,7 @@ const PRODUCT_PAIRS: &[(&str, &str)] = &[
 fn kind_faces(kind: &str) -> Option<KindFaces> {
     Some(match kind {
         "music" => KindFaces {
-            about: "a hard music edit (cut on the beat, AMV, hype)",
+            about: "a hard music edit (cut on the beat, hype)",
             pairs: MUSIC_PAIRS,
         },
         "lyric" => KindFaces {
@@ -870,7 +870,7 @@ mod tests {
         AgentState {
             brief: Some(json!({
                 "rev": 2,
-                "fields": { "ask": { "text": "a hard edit of the race, AMV style", "by": "you" } },
+                "fields": { "ask": { "text": "a hard edit of the race, cut to a song", "by": "you" } },
                 "style": style,
             })),
             ..AgentState::default()
@@ -892,7 +892,7 @@ mod tests {
         assert_eq!(style["spine"][3]["purpose"], "<what the signature does>");
         assert_eq!(
             style["fonts"]["display"]["family"],
-            "<font: the face your references show; else for a hard music edit (cut on the beat, AMV, hype): Big Shoulders or Anybody>"
+            "<font: the face your references show; else for a hard music edit (cut on the beat, hype): Big Shoulders or Anybody>"
         );
         assert_eq!(style["logo"], json!({ "asset": "<logo layer>", "max": 2 }));
         assert_eq!(style["by"], "guessed");

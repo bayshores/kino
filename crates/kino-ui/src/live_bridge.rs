@@ -7208,7 +7208,7 @@ mod tests {
         // Record A points to a stale/relocated path whose basename lives in inspire/strips/file-aaa/.
         let rec_a = json!({
             "id": "file:aaa",
-            "title": "05-raycast-new.mp4",
+            "title": "05-launch-film.mp4",
             "strips": [{ "at": 1.0, "file": "/nonexistent/old-dir/000.jpg" }]
         });
         fs::write(records_dir.join("file-aaa.json"), rec_a.to_string()).expect("write rec a");
@@ -7243,7 +7243,7 @@ mod tests {
             first.saved[1].strip_path.as_deref(),
             Some(canon_a.to_string_lossy().as_ref())
         );
-        assert_eq!(first.saved[1].title, "05-raycast-new.mp4");
+        assert_eq!(first.saved[1].title, "05-launch-film.mp4");
         assert_eq!(cache.record_parses, 1);
 
         // Second tick with unchanged files does zero additional JSON parses!

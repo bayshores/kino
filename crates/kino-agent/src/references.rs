@@ -3282,13 +3282,13 @@ mod tests {
             assert_eq!(sorted_take(said), kept);
         }
         assert_eq!(
-            several_refs("save yt:ePwOqvJm1ec, yt:F_lQqcT2mVo"),
+            several_refs("save yt:sample00010, yt:sample00009"),
             Some(vec![
-                "yt:ePwOqvJm1ec".to_string(),
-                "yt:F_lQqcT2mVo".to_string()
+                "yt:sample00010".to_string(),
+                "yt:sample00009".to_string()
             ])
         );
-        assert_eq!(several_refs("save yt:ePwOqvJm1ec as launch"), None);
+        assert_eq!(several_refs("save yt:sample00010 as launch"), None);
         assert_eq!(
             clean_take("  big   type,  hard cuts. "),
             "big type,  hard cuts".replace("  ", " ")

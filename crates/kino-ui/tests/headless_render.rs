@@ -695,7 +695,7 @@ fn main() {
                 s.studying.saved = vec![
                     kino_ui::state::SavedRefView {
                         id: "ref-1".into(),
-                        title: "05-raycast-new.mp4".into(),
+                        title: "05-launch-film.mp4".into(),
                         take: "extreme close-up dark glass UI, slow push per shot".into(),
                         strip_path: None,
                         studied: true,
@@ -804,7 +804,7 @@ fn main() {
                 s.studying.saved = vec![
                     kino_ui::state::SavedRefView {
                         id: "ref-1".into(),
-                        title: "05-raycast-new.mp4".into(),
+                        title: "05-launch-film.mp4".into(),
                         take: "extreme close-up dark glass UI, slow push per shot".into(),
                         strip_path: None,
                         studied: true,
@@ -1694,9 +1694,9 @@ fn run_pen_parity_qa() {
         .expect("repo root")
         .to_path_buf();
     let refs_dir = repo_root.join(".scratch/whole-app-redesign/real-refs");
-    let raycast_strip = refs_dir.join("raycast_strip_mid.jpg");
-    let figma_strip = refs_dir.join("figma_strip_mid.jpg");
-    let apple_strip = refs_dir.join("apple_strip_mid.jpg");
+    let launch_strip = refs_dir.join("launch_strip_mid.jpg");
+    let canvas_strip = refs_dir.join("canvas_strip_mid.jpg");
+    let matte_strip = refs_dir.join("matte_strip_mid.jpg");
 
     // 1. Exact Pen-parity state (`g0x28F` Dark + `Awtog` Light) with real reference strips.
     let pen_state = |mode: ThemeMode| {
@@ -1741,31 +1741,31 @@ fn run_pen_parity_qa() {
         ];
         s.studying.saved = vec![
             SavedRefView {
-                id: "raycast".into(),
-                title: "Raycast launch".into(),
+                id: "night".into(),
+                title: "Night launch".into(),
                 take: "Extreme close-up dark glass UI, slow push per shot, shallow focus edges."
                     .into(),
-                strip_path: raycast_strip
+                strip_path: launch_strip
                     .is_file()
-                    .then(|| raycast_strip.to_string_lossy().into_owned()),
+                    .then(|| launch_strip.to_string_lossy().into_owned()),
                 studied: true,
             },
             SavedRefView {
-                id: "figma".into(),
+                id: "canvas".into(),
                 title: "Studio launch".into(),
                 take: "Macro pans over clean canvas surfaces.".into(),
-                strip_path: figma_strip
+                strip_path: canvas_strip
                     .is_file()
-                    .then(|| figma_strip.to_string_lossy().into_owned()),
+                    .then(|| canvas_strip.to_string_lossy().into_owned()),
                 studied: true,
             },
             SavedRefView {
-                id: "apple".into(),
-                title: "Apple launch".into(),
+                id: "matte".into(),
+                title: "Matte launch".into(),
                 take: "Bold editorial cuts on clean matte planes.".into(),
-                strip_path: apple_strip
+                strip_path: matte_strip
                     .is_file()
-                    .then(|| apple_strip.to_string_lossy().into_owned()),
+                    .then(|| matte_strip.to_string_lossy().into_owned()),
                 studied: true,
             },
         ];
@@ -1836,7 +1836,7 @@ fn run_pen_parity_qa() {
         s.studying.saved = vec![
             SavedRefView {
                 id: "r1".into(),
-                title: "Raycast".into(),
+                title: "Night launch".into(),
                 take: "extreme close-up dark glass UI, slow push per shot".into(),
                 strip_path: None,
                 studied: true,
@@ -1913,7 +1913,7 @@ fn run_pen_parity_qa() {
             key: "scorned".into(),
             item: DeskItem::Sound {
                 name: "Rawthang - Scorned".into(),
-                src: "soundtrack:yt:ZiWd1hcDQGM".into(),
+                src: "soundtrack:yt:sample00004".into(),
                 peaks: (0..72)
                     .map(|i| {
                         let t = i as f32 / 72.0;
@@ -2390,7 +2390,7 @@ fn capture_model_swarm_recorder_qa_pngs() {
             RecorderTargetOption {
                 id: 103,
                 is_display: false,
-                title: "Figma - Storyboard".into(),
+                title: "Canvas - Storyboard".into(),
                 subtitle: "1440x900".into(),
                 main: false,
             },

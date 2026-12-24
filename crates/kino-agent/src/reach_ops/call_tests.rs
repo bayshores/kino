@@ -916,14 +916,14 @@ async fn retime_snaps_cuts_to_the_song(svc: &AgentService, caller: &CallerContex
     );
     let refused = edit(
         &snapped,
-        json!([{ "op": "borrow_rhythm", "ref": "yt:dQw4w9WgXcQ" }]),
+        json!([{ "op": "borrow_rhythm", "ref": "yt:sample00001" }]),
     )
     .await;
     assert!(
         !refused.ok
             && refused
                 .text
-                .contains("yt:dQw4w9WgXcQ is not in kino's references: search for it first"),
+                .contains("yt:sample00001 is not in kino's references: search for it first"),
         "{}",
         refused.text
     );

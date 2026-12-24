@@ -33,7 +33,7 @@ const fn face(family: &'static str, weight: u32) -> KindFace {
 pub const KIND_FACES: [KindEntry; 4] = [
     KindEntry {
         kind: "music",
-        about: "a hard music edit (cut on the beat, AMV, hype)",
+        about: "a hard music edit (cut on the beat, hype)",
         pairs: [
             KindPair {
                 display: face("Big Shoulders", 900),

@@ -51,7 +51,7 @@ Every face carries class tags: grotesk, editorial-serif, mono, condensed, heavy,
 ## Faces by kind of edit
 
 With a brief and no reference lettering, bible face or project text, a payoff or subtitle with no family (board text, role text, `add_captions {speech}` in a plain sans look) takes a face for the brief's kind of edit; the receipt says which. Pairs (display / captions):
-- hard music edit (beat cuts, AMV, hype): Big Shoulders / Instrument Sans, or Anybody / Schibsted Grotesk. Heavy compressed caps land like a hit.
+- hard music edit (beat cuts, hype): Big Shoulders / Instrument Sans, or Anybody / Schibsted Grotesk. Heavy compressed caps land like a hit.
 - lyric or kinetic type video: Bodoni Moda / Syne, or Young Serif / Familjen Grotesk. A high-contrast serif reads like a record sleeve.
 - spoken-word captions (podcast, interview): Syne / Familjen Grotesk, or Gloock / Schibsted Grotesk. A heavy grotesk with character, not the stock caption look.
 - product, car or app spot, trailer: Unbounded / Instrument Sans, or Syne / Hanken Grotesk. Wide caps read engineered.

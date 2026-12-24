@@ -712,7 +712,7 @@ mod tests {
 
     #[test]
     fn a_download_asks_for_a_small_copy_and_sends_nothing_personal() {
-        let args = download_args("dQw4w9WgXcQ", Path::new("/tmp/x"), None, None);
+        let args = download_args("sample00001", Path::new("/tmp/x"), None, None);
         let text: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -723,18 +723,18 @@ mod tests {
         );
         assert!(joined.contains("--download-sections *0-90"));
         assert!(
-            joined.ends_with("-o /tmp/x/clip.%(ext)s https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+            joined.ends_with("-o /tmp/x/clip.%(ext)s https://www.youtube.com/watch?v=sample00001")
         );
         assert!(!joined.contains("cookies-from") && !joined.contains("user-agent"));
         assert!(PRIVATE_ARGS.contains(&"--no-cookies"));
         // The page read for the most replayed graph downloads nothing (`lookupYouTube`).
-        let read: Vec<String> = lookup_args("dQw4w9WgXcQ")
+        let read: Vec<String> = lookup_args("sample00001")
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert_eq!(
             read.join(" "),
-            "--no-playlist --skip-download --dump-json --ignore-no-formats-error https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+            "--no-playlist --skip-download --dump-json --ignore-no-formats-error https://www.youtube.com/watch?v=sample00001"
         );
     }
 }

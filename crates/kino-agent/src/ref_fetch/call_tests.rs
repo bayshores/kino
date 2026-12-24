@@ -23,7 +23,7 @@ async fn a_youtube_reference_is_downloaded_once_and_studied() {
         svc.call(verb, input, CallerContext::for_channel("test"))
             .await
     };
-    let id = "yt:dQw4w9WgXcQ";
+    let id = "yt:sample00001";
     let take = "pacing: one hard cut at the middle";
     let save = json!({ "topic": "inspire", "name": format!("save {id}"), "take": take });
     let measure = json!({ "topic": "inspire", "name": format!("measure {id}") });
@@ -43,7 +43,7 @@ async fn a_youtube_reference_is_downloaded_once_and_studied() {
     assert!(refused.to_string().contains(super::NO_YTDLP), "{refused}");
     let unmeasured = call(ToolVerb::Edit, borrow.clone()).await.expect("edit");
     assert!(
-        !unmeasured.ok && unmeasured.text.contains("name:\"measure yt:dQw4w9WgXcQ\"}"),
+        !unmeasured.ok && unmeasured.text.contains("name:\"measure yt:sample00001\"}"),
         "{}",
         unmeasured.text
     );
@@ -92,7 +92,7 @@ async fn a_youtube_reference_is_downloaded_once_and_studied() {
         })
         .collect();
     let page = ws.dir.join("page.json");
-    let described = json!({ "id": "dQw4w9WgXcQ", "title": "Never", "channel": "Rick", "duration": 200.0, "heatmap": heatmap });
+    let described = json!({ "id": "sample00001", "title": "Harbor", "channel": "Tide", "duration": 200.0, "heatmap": heatmap });
     std::fs::write(&page, described.to_string()).expect("page");
     let script = format!(
         "#!/bin/sh\ncase \"$*\" in *--no-simulate*) ;; *) echo page >> '{log}'; cat '{}'; exit 0;; esac\necho run >> '{log}'\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = -o ]; then out=\"$a\"; fi\n  prev=\"$a\"\ndone\ncp '{}' \"$(dirname \"$out\")/clip.mp4\"\ncat '{}'\n",
@@ -105,10 +105,10 @@ async fn a_youtube_reference_is_downloaded_once_and_studied() {
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     let saved = call(ToolVerb::Library, save).await.expect("save");
     assert!(saved.data["strips"].as_u64() >= Some(1), "{}", saved.text);
-    assert!(ws.dir.join("inspire/clips/dQw4w9WgXcQ.mp4").is_file());
+    assert!(ws.dir.join("inspire/clips/sample00001.mp4").is_file());
     // No search found it first, so its name and maker come from its page.
     let named = crate::references::read_record(&ws.dir, id).expect("record");
-    assert_eq!((&*named.title, &*named.channel), ("Never", "Rick"));
+    assert_eq!((&*named.title, &*named.channel), ("Harbor", "Tide"));
     // The scan keeps its dark share (darkShare): the blue half is dark, the red half is not.
     let look = crate::references::read_record(&ws.dir, id).and_then(|r| r.look);
     let dark = look.and_then(|look| look.dark_share).expect("dark share");
@@ -139,7 +139,7 @@ async fn a_youtube_reference_is_downloaded_once_and_studied() {
     }
     let again = call(ToolVerb::Library, measure).await.expect("measure");
     assert!(
-        again.text.starts_with("Measured yt:dQw4w9WgXcQ again: "),
+        again.text.starts_with("Measured yt:sample00001 again: "),
         "{}",
         again.text
     );
@@ -148,7 +148,7 @@ async fn a_youtube_reference_is_downloaded_once_and_studied() {
     assert_eq!(downloads, 1, "downloaded once");
     let lent = call(ToolVerb::Edit, borrow).await.expect("edit");
     assert!(
-        lent.ok && lent.text.contains("borrow_rhythm from yt:dQw4w9WgXcQ"),
+        lent.ok && lent.text.contains("borrow_rhythm from yt:sample00001"),
         "{}",
         lent.text
     );
@@ -158,7 +158,7 @@ async fn a_youtube_reference_is_downloaded_once_and_studied() {
     let mut old = crate::references::read_record(&ws.dir, id).expect("record");
     old.fingerprint = None;
     crate::references::write_record(&ws.dir, &old).expect("old record");
-    std::fs::remove_file(ws.dir.join("inspire/clips/dQw4w9WgXcQ.mp4")).expect("delete copy");
+    std::fs::remove_file(ws.dir.join("inspire/clips/sample00001.mp4")).expect("delete copy");
     let state = svc.agent_state().read(&pid).await.expect("state");
     let later = crate::ref_heard::Later {
         listen: true,
@@ -176,13 +176,13 @@ async fn a_youtube_reference_is_downloaded_once_and_studied() {
     }
     let kept = crate::references::read_record(&ws.dir, id).expect("record");
     assert!(kept.fingerprint.is_some() && !crate::ref_heard::is_pending(id));
-    assert!(ws.dir.join("inspire/clips/dQw4w9WgXcQ.mp4").is_file());
+    assert!(ws.dir.join("inspire/clips/sample00001.mp4").is_file());
     let runs = std::fs::read_to_string(&log).expect("log");
     assert_eq!(runs.lines().filter(|l| *l == "run").count(), 2);
 
     // A read of the reference asks once for its most replayed graph and prints its humps
     // beside what kino measured (the first 1.8 s).
-    let cached = json!([{ "id": id, "title": "Never", "maker": "Rick", "duration": 212.0, "source": "youtube" }]);
+    let cached = json!([{ "id": id, "title": "Harbor", "maker": "Tide", "duration": 212.0, "source": "youtube" }]);
     std::fs::write(ws.dir.join("inspire/refs.json"), cached.to_string()).expect("cache");
     let read = json!({ "topic": "inspire", "name": id });
     for _ in 0..2 {
@@ -190,7 +190,7 @@ async fn a_youtube_reference_is_downloaded_once_and_studied() {
         let lines: Vec<&str> = view.text.lines().collect();
         assert!(lines.len() >= 3, "{}", view.text);
         assert!(
-            view.text.contains("dna yt:dQw4w9WgXcQ"),
+            view.text.contains("dna yt:sample00001"),
             "expected compact RefDna readout in {}",
             view.text
         );
@@ -211,14 +211,14 @@ async fn a_youtube_reference_is_downloaded_once_and_studied() {
     assert!(entry["replayAt"].is_string() && entry["replay"]["values"].as_array().is_some());
 
     // One call saves two references, each with its own plain-word take.
-    let two = json!({ "topic": "inspire", "name": format!("save {id} yt:aqz-KE-bpKQ"),
+    let two = json!({ "topic": "inspire", "name": format!("save {id} yt:sample00003"),
         "take": "hard cut in the middle | big block letters" });
     let both = call(ToolVerb::Library, two).await.expect("two");
     assert!(both.ok, "{}", both.text);
     let state = svc.agent_state().read(&pid).await.expect("state");
     let kept = crate::references::saved_refs(&state);
-    assert_eq!(kept.saved, [id, "yt:aqz-KE-bpKQ"]);
-    assert!(kept.takes["yt:aqz-KE-bpKQ"].ends_with("big block letters"));
+    assert_eq!(kept.saved, [id, "yt:sample00003"]);
+    assert!(kept.takes["yt:sample00003"].ends_with("big block letters"));
     // The plain list names what this video saved, each with its maker.
     let list = call(ToolVerb::Library, json!({ "topic": "inspire" }))
         .await

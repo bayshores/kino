@@ -220,7 +220,7 @@ const KIND_WORDS: [&str; 7] = [
     "A LYRIC video cut to the beat",
     "podcast clips with subtitles",
     "a car ad for the launch",
-    "phonk AMV, hype drop",
+    "phonk edit, hype drop",
     "a metrics dashboard",
     "appetizer menu",
     "",

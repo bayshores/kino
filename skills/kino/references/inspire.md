@@ -19,7 +19,7 @@ Saving or measuring a reference runs a single <=640p 12 fps Vision pass plus an 
 
 - **Static-loop detection**: `kino_ml::embeddings::same_frames` (SigLIP cosine >= 0.90, with deterministic spatial fallback when weights are absent) flags stills and AI loops as `doubt: same frames (static loop)`.
 - **Slop flags & ranking**: Generic title, maker, template, stock, duration, or talking-head/commentary tells (`reaction`, `reacts to`, `unboxing`, `first impressions`, `podcast`, `interview`, `walkthrough`, `screen recording`, `top 10`, `tier list`, `full keynote`, `explained`) add `doubt:` warnings, as do review, how-to and list or "vs" titles and channel names (not titles that say trailer, teaser, official or ad). Tight `20-95s` launch-film/trailer/reel craft candidates rank first by `richnessScore`, `doubt:` penalties strictly dominate boosts, and active novelty repulsion steers away from recent `HouseMemory` DNA vectors.
-- **Edits before raw clips**: a search reads 20 rows and lists the best 5 (`limit` up to 10): the search's words, edit words in the title (edit, AMV, trailer, launch film), views, length, and measured cuts of videos kino knows. Live or raw recordings, lessons about editing and one long take get a `doubt:`. Lines show a short name and the maker; `title` in the data is the original.
+- **Edits before raw clips**: a search reads 20 rows and lists the best 5 (`limit` up to 10): the search's words, edit words in the title (edit, trailer, launch film), views, length, and measured cuts of videos kino knows. Live or raw recordings, lessons about editing and one long take get a `doubt:`. Lines show a short name and the maker; `title` in the data is the original.
 - `yt-dlp` missing: the search explains how to install it (`KINO_YTDLP`); downloads use deno, node, or bun (`KINO_YTDLP_JS`).
 
 ## Search, save & compact `RefDna` readout
@@ -36,8 +36,8 @@ Saving or measuring a reference runs a single <=640p 12 fps Vision pass plus an 
 
 ```json
 {"tool":"library","topic":"inspire","search":"fast editorial launch film"}
-{"tool":"library","topic":"inspire","name":"save yt:tgEWNHVbk3U","take":"pacing: short cuts, then one long hold"}
-{"tool":"look","mode":"reference","ref":"yt:tgEWNHVbk3U","t":2}
+{"tool":"library","topic":"inspire","name":"save yt:sample00002","take":"pacing: short cuts, then one long hold"}
+{"tool":"look","mode":"reference","ref":"yt:sample00002","t":2}
 ```
 
 ## Structural `look {mode:"versus"}` deltas
@@ -62,7 +62,7 @@ Apply studied `RefDna` directly to your imported footage in one `edit` call (all
 - `place_sounds {from:"dna", ref?}`: queries local and inspired SFX by 512-d CLAP prototype vectors (excluding game-UI packs), imports the picked ones into the media library with their credit, placing layered `Align::Land` hits and pre-drop music dropouts/swells.
 
 ```json
-{"tool":"edit","ops":[{"op":"compose","from":"dna","ref":"yt:tgEWNHVbk3U","footage":["M1","M2","M3"]},{"op":"color_match","to":"dna","optics":true},{"op":"set_font","from":"dna"},{"op":"place_sounds","from":"dna"}]}
+{"tool":"edit","ops":[{"op":"compose","from":"dna","ref":"yt:sample00002","footage":["M1","M2","M3"]},{"op":"color_match","to":"dna","optics":true},{"op":"set_font","from":"dna"},{"op":"place_sounds","from":"dna"}]}
 ```
 
 ## Short vertical edits & YouTube SFX

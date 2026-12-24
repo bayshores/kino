@@ -5910,8 +5910,8 @@ mod tests {
         let parsed = named_song("Night Drive by Example Artist").expect("named");
         assert_eq!(parsed.title.as_deref(), Some("Night Drive"));
         assert_eq!(parsed.artist.as_deref(), Some("Example Artist"));
-        let linked = named_song("https://youtu.be/dQw4w9WgXcQ").expect("link");
-        assert_eq!(linked.id.as_deref(), Some("yt:dQw4w9WgXcQ"));
+        let linked = named_song("https://youtu.be/sample00001").expect("link");
+        assert_eq!(linked.id.as_deref(), Some("yt:sample00001"));
     }
 
     #[test]

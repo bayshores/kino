@@ -1447,7 +1447,7 @@ pub async fn handle_inspire(
     let few_edits = target.is_none() && edits < 2;
     if few_edits {
         let few = if edits == 0 { "None" } else { "Only 1" };
-        text.push_str(&format!("\n{few} is titled as an edit: also search the words people title edits with (\"<subject> edit\", \"AMV\", \"trailer\", \"launch film\")."));
+        text.push_str(&format!("\n{few} is titled as an edit: also search the words people title edits with (\"<subject> edit\", \"trailer\", \"launch film\")."));
     }
     for line in replay {
         text.push('\n');

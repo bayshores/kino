@@ -30,7 +30,7 @@ const USER_AGENT: &str = "kino (https://github.com/bayshores/kino)";
 /// One lookup at a time, so two calls for the same song ask once (`pending`).
 static PENDING: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
-// "Espresso (Official Video)" is looked up as "Espresso"; "Artist - Topic" and "ArtistVEVO" as the artist.
+// "Harbor (Official Video)" is looked up as "Harbor"; "Artist - Topic" and "ArtistVEVO" as the artist.
 static TITLE_TAG: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\s*[(\[][^)\]]*(official|video|audio|lyric|visuali[sz]er|remaster|hd|4k)[^)\]]*[)\]]",
@@ -258,7 +258,7 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    const LRC: &str = "[ar: Singer]\n[00:16.50] Say you can't sleep, baby, I know\n[00:19.90] That's that me, espresso,\n[00:23.00] ♪\n[01:02.5][01:30.25] Move it up, down";
+    const LRC: &str = "[ar: Singer]\n[00:16.50] Boats go out before the sun\n[00:19.90] Paper moon, hold on,\n[00:23.00] ♪\n[01:02.5][01:30.25] Row it home, slow";
 
     /// A temporary folder, removed when dropped.
     struct Folder(PathBuf);
@@ -284,8 +284,8 @@ mod tests {
         (folder, file)
     }
 
-    fn espresso() -> Value {
-        json!({ "id": "yt:abc", "title": "Espresso (Official Video)", "creator": "Singer - Topic" })
+    fn paper_moon() -> Value {
+        json!({ "id": "yt:abc", "title": "Harbor (Official Video)", "creator": "Singer - Topic" })
     }
 
     type Answer = std::future::Ready<Result<(u16, String), String>>;
@@ -306,9 +306,9 @@ mod tests {
 
     #[tokio::test]
     async fn sends_only_artist_title_and_length_keeps_the_answer_and_asks_once() {
-        let (_folder, file) = song(espresso());
+        let (_folder, file) = song(paper_moon());
         let (asked, get) = stub(|_| {
-            Ok((200, json!({ "artistName": "Singer", "trackName": "Espresso", "duration": 175, "syncedLyrics": LRC }).to_string()))
+            Ok((200, json!({ "artistName": "Singer", "trackName": "Harbor", "duration": 175, "syncedLyrics": LRC }).to_string()))
         });
         let found = lookup(&file, Some(&get), "http://stub", 0.0)
             .await
@@ -318,8 +318,7 @@ mod tests {
         assert_eq!(
             *asked.lock().unwrap(),
             vec![
-                "http://stub/api/get?artist_name=Singer&track_name=Espresso&duration=175"
-                    .to_string()
+                "http://stub/api/get?artist_name=Singer&track_name=Harbor&duration=175".to_string()
             ]
         );
         let kept: Value = serde_json::from_slice(&std::fs::read(sidecar(&file)).unwrap()).unwrap();
@@ -333,23 +332,23 @@ mod tests {
 
     #[tokio::test]
     async fn falls_back_to_search_remembers_a_miss_for_a_week_and_stays_quiet_offline() {
-        let (_folder, file) = song(espresso());
+        let (_folder, file) = song(paper_moon());
         let (asked, get) = stub(|url| {
             if url.contains("/api/get") {
                 return Ok((404, "{}".into()));
             }
             Ok((200, json!([
                 { "duration": 300, "syncedLyrics": LRC },
-                { "duration": 176, "artistName": "Singer", "trackName": "Espresso", "syncedLyrics": LRC },
+                { "duration": 176, "artistName": "Singer", "trackName": "Harbor", "syncedLyrics": LRC },
                 { "duration": 175, "plainLyrics": "x", "syncedLyrics": null },
             ]).to_string()))
         });
         let clock = 1_000.0;
         let found = lookup(&file, Some(&get), "http://stub", clock).await;
-        assert_eq!(found.map(|f| f["title"].clone()), Some(json!("Espresso")));
+        assert_eq!(found.map(|f| f["title"].clone()), Some(json!("Harbor")));
         assert_eq!(asked.lock().unwrap().len(), 2, "get, then search");
         // A miss is kept and not asked again for a week.
-        let (_missing_folder, missing) = song(espresso());
+        let (_missing_folder, missing) = song(paper_moon());
         let (_, none) = stub(|_| Ok((200, "[]".into())));
         assert_eq!(
             lookup(&missing, Some(&none), "http://stub", clock).await,
@@ -370,7 +369,7 @@ mod tests {
             "and asked again after a week"
         );
         // A failed request is not kept; a file that is not a found song is never asked about.
-        let (_offline_folder, offline) = song(espresso());
+        let (_offline_folder, offline) = song(paper_moon());
         let (_, failing) = stub(|_| Err("offline".into()));
         assert_eq!(
             lookup(&offline, Some(&failing), "http://stub", clock).await,
@@ -383,16 +382,16 @@ mod tests {
         assert!(not_asked.lock().unwrap().is_empty(), "not a song");
     }
 
-    /// Hand-run: KINO_LRCLIB_LIVE=1 asks lrclib.net once for a known song.
+    /// Hand-run: KINO_LRCLIB_LIVE="<artist>|<title>" asks lrclib.net once for that song.
     #[tokio::test]
     #[ignore = "hand-run: reaches lrclib.net"]
     async fn live_lrclib_answers_a_known_song() {
-        if std::env::var("KINO_LRCLIB_LIVE").as_deref() != Ok("1") {
+        let named = std::env::var("KINO_LRCLIB_LIVE").unwrap_or_default();
+        let Some((artist, title)) = named.split_once('|') else {
             return;
-        }
-        let (_folder, file) = song(
-            json!({ "id": "yt:x", "title": "Espresso (Official Video)", "creator": "Sabrina Carpenter - Topic" }),
-        );
+        };
+        let (_folder, file) =
+            song(json!({ "id": "yt:x", "title": title, "creator": format!("{artist} - Topic") }));
         let found = lookup(&file, Some(&http_get), BASE, 0.0)
             .await
             .expect("found");

@@ -18,7 +18,7 @@ Write it on the brief once you know what the references do: the techniques the v
 and avoids.
 
 ```json
-{"tool":"notes","action":"brief","fields":{"style":{"wants":["type-words","dissolve","slow-push"],"avoids":["beat-kick"],"lines":[{"text":"lowercase captions, word by word","ref":"yt:3VHoNjrUD4Q","at":8.2,"tags":["type-words"]}],"by":"guessed"}}}
+{"tool":"notes","action":"brief","fields":{"style":{"wants":["type-words","dissolve","slow-push"],"avoids":["beat-kick"],"lines":[{"text":"lowercase captions, word by word","ref":"yt:sample00006","at":8.2,"tags":["type-words"]}],"by":"guessed"}}}
 {"tool":"library","topic":"techniques","name":"zoom-through"}
 {"tool":"notes","action":"brief","fields":{"style":{"wants":["disolve"],"by":"guessed"}},"expect":"bad_input"}
 ```

@@ -1135,9 +1135,9 @@ mod tests {
     fn external_url_allowlist_and_kill_switch() {
         // Allowed reference & sound sources
         assert!(is_allowed_external_url(
-            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+            "https://www.youtube.com/watch?v=sample00001"
         ));
-        assert!(is_allowed_external_url("https://youtu.be/dQw4w9WgXcQ"));
+        assert!(is_allowed_external_url("https://youtu.be/sample00001"));
         assert!(is_allowed_external_url("https://openverse.org/audio/123"));
         assert!(is_allowed_external_url(
             "https://freesound.org/people/a/sounds/1/"
@@ -1200,7 +1200,7 @@ mod tests {
         // Under KINO_NO_OUTSIDE=1, even allowlisted external actions are refused cleanly.
         if is_outside_blocked() {
             assert!(matches!(
-                open_external_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+                open_external_url("https://www.youtube.com/watch?v=sample00001"),
                 Err(PlatformError::NotAllowed(_))
             ));
             assert!(matches!(

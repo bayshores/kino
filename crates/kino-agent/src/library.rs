@@ -500,8 +500,6 @@ fn topic_moves(
                     .map(|m| {
                         json!({
                             "id": m.id,
-                            "ref": m.ref_id,
-                            "at": m.at,
                             "section": m.section,
                             "beat": m.beat,
                             "what": m.what,

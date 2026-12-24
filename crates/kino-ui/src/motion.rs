@@ -1,4 +1,4 @@
-//! Godspeed-inspired smooth motion engine for kino's native GPUI workspace.
+//! Smooth motion engine for kino's native GPUI workspace.
 //!
 //! Enforces three core rules:
 //! 1. Crisp cubic-bezier curves (`EASE_OUT = (0.2, 0.0, 0.0, 1.0)` for arrivals and glides,
@@ -71,7 +71,7 @@ pub const EASE_TRAVEL: CubicBezier = CubicBezier::new(0.45, 0.0, 0.1, 1.0);
 /// Maximum opacity fade duration when Reduce Motion is enabled.
 pub const REDUCED_FADE: Duration = Duration::from_millis(100);
 
-/// Shared motion durations matching Godspeed's tactile rhythm.
+/// Shared motion durations of the whole app.
 pub struct MotionSpec;
 
 impl MotionSpec {

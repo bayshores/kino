@@ -32,9 +32,11 @@ Issues are public. Leave out private names, emails, keys and file paths.
    cargo fmt --all -- --check
    cargo clippy --locked --no-deps --workspace --all-targets -- -D warnings
    python3 scripts/code-health.py
+   python3 scripts/neutral-names.py
    ```
 
-5. **Open a pull request** that names the issue, for example `Fixes #12`.
+5. **Open a pull request** that names the issue, for example `Fixes #12`. It lands on main as
+   one commit with the pull request's title, so keep that to 72 characters and say what changed.
 
 ## Working with a coding agent
 
