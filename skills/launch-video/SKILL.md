@@ -81,6 +81,17 @@ Two tests before you build:
   command or the address), for 2 seconds or more.
 - Sound that belongs to what is seen, and an end that is an end, not a cut-off song.
 
+**Music is a real song by a musician.** Never write the music yourself as code: you cannot hear it.
+`make_sound` is for the sounds of things on screen. Choose the song before you time the film, because
+its beats decide when things happen (the kino skill's soundtrack reference):
+
+1. Search 3 or more styles that suit the project, with a clear beat, and `measure` 4 songs or more.
+2. Put the song's drop on the moment the film is about, and end on the end of a phrase.
+3. When a person can answer, let them hear 3 different ones (`notes {action:"ask"}` with a
+   `{song:"<id>"}` in each option, in the kino skill's stops reference) and build with their pick.
+   When nobody can, name the 3 in the last message and say that nobody has listened.
+4. Only a song whose license allows this use, with its credit (`{op:"credit"}`).
+
 No claims the README does not make. No "fastest" or "best" without its number and its source.
 When you did not make the project, and the person did not either, put `unofficial` on the last frame.
 
