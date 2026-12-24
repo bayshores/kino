@@ -38,7 +38,8 @@ People believe what they see working. In this order:
 
 1. Pictures and clips from the repository itself (`project {action:"import"}`). Skip badges, star
    charts and sponsor logos. Compare them with the newest release: when they show an older version,
-   say so in the last message.
+   say so in the last message. A project's license covers its code, not a photo someone else took:
+   use a sample picture only when the project made it or it is free to use, and leave out real people.
 2. The project running, when the person said yes: film it (`project {action:"record",
    options:{step:"shoot", url or app, clips}}`, the kino skill's recording reference).
 3. A command line tool: its real output, run or copied from its docs, set as text in kino. Every
