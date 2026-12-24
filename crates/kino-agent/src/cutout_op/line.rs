@@ -267,7 +267,7 @@ impl<'a> Line<'a> {
         let index = made.frames;
         made.frames += 1;
         job.progress.fetch_add(1, Ordering::Relaxed);
-        if is_empty(matte) {
+        if no_one(matte, job.followed()) {
             made.empty += 1;
         }
         if index.is_multiple_of(8) {
@@ -398,7 +398,7 @@ impl<'a> Line<'a> {
                     let found = (from + k)
                         .is_multiple_of(BOX_STEP)
                         .then(|| box_and_shape(&frame.matte, job.size.0, job.size.1));
-                    let blank = is_empty(&frame.matte);
+                    let blank = no_one(&frame.matte, job.followed());
                     (blank, found, finished(job, refiner, frame, shows))
                 })
                 .collect();

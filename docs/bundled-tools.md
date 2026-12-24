@@ -138,5 +138,5 @@ People add and remove these models as **mods** in Settings > Mods, agents with
   downloading.
 - **EdgeTAM** (`facebookresearch/EdgeTAM`, Apache-2.0) from the community's Core ML build
   `AhmadYarAI/EdgeTAM-CoreML-Video` (Apache-2.0, 55 MB), downloaded once on first use into
-  `<data>/models/edgetam` to follow what `cut_out {points}` points at. Set `KINO_FOLLOW_DOWNLOAD=0`
-  to skip downloading.
+  `<data>/models/edgetam` to follow what `cut_out {points}` points at. It is the mod
+  "Point at anything" (`point`). Set `KINO_FOLLOW_DOWNLOAD=0` to skip downloading.

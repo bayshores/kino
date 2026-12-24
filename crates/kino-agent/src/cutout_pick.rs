@@ -38,6 +38,19 @@ pub fn grid_labels(labels: &[u8], width: usize, height: usize, step: usize) -> V
     out
 }
 
+/// The same grid of a followed selection, whose labels are 1 (picked) and 2 (the others): 1 where
+/// any pixel of a cell is picked, so that no small thing falls between the samples.
+pub fn followed_grid(labels: &[u8], width: usize, height: usize, step: usize) -> Vec<u8> {
+    let mut out = grid_labels(labels, width, height, step);
+    let columns = width.div_ceil(step);
+    for (y, row) in labels.chunks(width).enumerate() {
+        for (x, _) in row.iter().enumerate().filter(|(_, label)| **label == 1) {
+            out[y / step * columns + x / step] = 1;
+        }
+    }
+    out
+}
+
 /// The label under [x%, y%], or the nearest one within `share` of the long side; 0 when none.
 fn label_at(labels: &[u8], width: usize, height: usize, point: [f64; 2], share: f64) -> u8 {
     let cx = ((point[0] / 100.0 * width as f64).floor().max(0.0) as usize).min(width - 1);

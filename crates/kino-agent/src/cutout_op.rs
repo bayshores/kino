@@ -32,7 +32,7 @@ use tokio::sync::Semaphore;
 use crate::AgentService;
 use crate::clean_background::{self, Backdrop};
 use crate::cutout_drawn::Models;
-use crate::cutout_follow::{Pick, Spot, helper_spots, read_spots};
+use crate::cutout_follow::{FOLLOWER, Pick, Spot, helper_spots, read_spots};
 use crate::cutout_matte::{
     DEFAULT_OPEN_EDGES, EdgeRefiner, HOLE_SHARE, HeldFrame, Holder, PLATE_FRAMES, PLATE_SIDE,
     Plate, PlateBuilder, REFINE_RADIUS, Steadier, clean_matte, crispen, fill_holes, finish_matte,
@@ -897,6 +897,11 @@ impl Job {
     fn first(&self) -> usize {
         self.range.map_or(0, |(first, _)| first)
     }
+
+    /// Whether the model follows what was pointed at.
+    fn followed(&self) -> bool {
+        self.pick.as_ref().is_some_and(|pick| pick.follow.is_some())
+    }
 }
 
 /// One sampled frame of a run: its index, the subject's box and its shape [cover, straight].
@@ -1185,6 +1190,8 @@ struct Picked {
     objects: usize,
     /// The model followed them, not Vision's objects.
     followed: bool,
+    /// Every frame of the clip that a spot is in.
+    pointed: Vec<usize>,
     lost: Vec<[usize; 2]>,
     weak: Vec<[usize; 2]>,
 }
@@ -1209,7 +1216,9 @@ impl Picked {
             Some(keep) => crate::cutout_pick::other_objects(matte, rest, keep),
             None => rest.to_vec(),
         };
-        (others.len() == pixels && !(is_empty(matte) && is_empty(&others))).then_some(others)
+        let followed = (self.report.as_ref()).map_or(self.followed, |r| r["followed"] == true);
+        let nobody = |matte: &[u8]| no_one(matte, followed);
+        (others.len() == pixels && !(nobody(matte) && nobody(&others))).then_some(others)
     }
 
     /// The frame as it is kept for the next cut-out: the picked objects, then the others.
@@ -1235,12 +1244,21 @@ impl Picked {
         let more =
             self.lost.len().saturating_sub(MAX_SPANS) + self.weak.len().saturating_sub(MAX_SPANS);
         let mut report = json!({
-            "frame": self.first + self.at, "objects": self.objects, "followed": self.followed, "lost": seconds(&self.lost), "weak": seconds(&self.weak),
+            "frame": self.first + self.at, "frames": self.pointed, "objects": self.objects, "followed": self.followed, "lost": seconds(&self.lost), "weak": seconds(&self.weak),
         });
         if more > 0 {
             report["moreSpans"] = json!(more);
         }
         report
+    }
+}
+
+/// Whether a matte shows no one. What the model followed is there however small it is; a few
+/// pixels of Vision's are noise.
+fn no_one(matte: &[u8], followed: bool) -> bool {
+    match followed {
+        true => matte.iter().all(|v| *v < crate::cutout_matte::HALF),
+        false => is_empty(matte),
     }
 }
 
@@ -1254,7 +1272,8 @@ const MAX_SPANS: usize = 12;
 /// through the frames. The second pass (run_cutout) decodes the pictures again and keeps only
 /// them.
 fn find_instances(job: &Job, pick: &Pick) -> Result<Picked, String> {
-    use crate::cutout_pick::{follow_picked, follow_report, grid_labels, grid_step, pack};
+    use crate::cutout_pick::{follow_picked, follow_report, followed_grid};
+    use crate::cutout_pick::{grid_labels, grid_step, pack};
     let (w, h) = job.size;
     let mut decode = decoder(job)?;
     let decode_err = drain(&mut decode);
@@ -1309,7 +1328,8 @@ fn find_instances(job: &Job, pick: &Pick) -> Result<Picked, String> {
         if grids.len() == wanted {
             picked = Some(kept(labels));
         }
-        grids.push(grid_labels(labels, w, h, step));
+        let grid = if followed { followed_grid } else { grid_labels };
+        grids.push(grid(labels, w, h, step));
         let packed = pack(&buf);
         bytes += packed.len();
         frames.push(packed);
@@ -1388,6 +1408,11 @@ fn find_instances(job: &Job, pick: &Pick) -> Result<Picked, String> {
         // Spots on two people make one selection when it is followed.
         objects: if followed { points.len() } else { keep.len() },
         followed,
+        pointed: if followed && job.video {
+            pick.frames(job.fps)
+        } else {
+            Vec::new()
+        },
         lost,
         weak,
     })
@@ -1401,15 +1426,21 @@ fn picked_note(picked: &Value, copy: Option<&Layer>) -> String {
     };
     let (lost, weak) = (spans("lost"), spans("weak"));
     let objects = picked["objects"].as_u64().unwrap_or(0);
+    let frames: Vec<String> = (picked["frames"].as_array().into_iter().flatten())
+        .map(Value::to_string)
+        .collect();
     let mut note = format!(
-        "; points kept {objects} {}{} picked at frame {}",
+        "; points kept {objects} {}{} picked at frame{}",
         if picked["followed"] == true {
             "spot"
         } else {
             "object"
         },
         if objects == 1 { "" } else { "s" },
-        picked["frame"].as_u64().unwrap_or(0)
+        match &frames[..] {
+            [] | [_] => format!(" {}", picked["frame"].as_u64().unwrap_or(0)),
+            [before @ .., last] => format!("s {} and {last}", before.join(", ")),
+        }
     );
     if picked["followed"] == false {
         note.push_str(
@@ -2590,14 +2621,19 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         }
         if let Some(pick) = &mut pick {
             let ready = match info.follow {
-                true => crate::cutout_follow::ready(svc).await,
-                false => Err("following a selection needs macOS 15 and a newer kino.app".into()),
+                true => crate::local_models::ready(&FOLLOWER, svc.config()).await,
+                false => Err(NotYet::Off(
+                    "following a selection needs macOS 15 and a newer kino.app".into(),
+                )),
             };
             let said = (pick.points.iter().chain(&pick.exclude)).any(|s| s.part || s.at.is_some());
             match ready {
-                Ok(()) => pick.follow = Some(crate::cutout_follow::folder(svc)),
+                Ok(()) => pick.follow = Some(FOLLOWER.home(&svc.config().data_dir)),
+                Err(fetching @ NotYet::Fetching(_)) => {
+                    return Err(fetching.words(FOLLOWER.name));
+                }
                 // Vision can only keep whole objects it finds at one moment.
-                Err(why) if said => {
+                Err(NotYet::Off(why) | NotYet::Failed(why)) if said => {
                     return Err(format!(
                         "cut_out: part and at on a spot cannot be used now: {why}."
                     ));
@@ -2626,31 +2662,38 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         if let Some(figure) = figure.filter(|_| engine != "person") {
             settings["figure"] = json!(figure);
         }
-        let (facts, copy_record, cached) =
-            match cut(svc, &source, helper_path, &settings, range).await {
-                Cut::Ready(facts, copy, cached) => (facts, copy.map(|r| *r), cached),
-                Cut::Empty(frames) => {
-                    // This engine found no one: the next one tries (behind only), else it is
-                    // the answer below.
-                    tried.push(Pass {
-                        engine,
-                        seconds: began.elapsed().as_secs_f64(),
-                        found: 0,
-                        frames: frames as u64,
-                        none: true,
-                    });
-                    if !last {
-                        continue;
-                    }
-                    if kept.is_some() {
-                        break;
-                    }
-                    let looked: Vec<&str> = tried.iter().map(|p| p.engine).collect();
-                    return no_subject(doc, op, scene, &name, &looked, frames, video)
-                        .or_else(|e| fall_back(doc, op, &name, e));
+        let (facts, copy_record, cached) = match cut(svc, &source, helper_path, &settings, range)
+            .await
+        {
+            Cut::Ready(facts, copy, cached) => (facts, copy.map(|r| *r), cached),
+            Cut::Empty(frames) => {
+                // This engine found no one: the next one tries (behind only), else it is
+                // the answer below.
+                tried.push(Pass {
+                    engine,
+                    seconds: began.elapsed().as_secs_f64(),
+                    found: 0,
+                    frames: frames as u64,
+                    none: true,
+                });
+                if !last {
+                    continue;
                 }
-                Cut::Failed(e) => return Err(e),
-            };
+                if kept.is_some() {
+                    break;
+                }
+                if pick.as_ref().is_some_and(|pick| pick.follow.is_some()) {
+                    return Err(format!(
+                        "{} kept nothing in any of the {frames} frames of \"{name}\". Point at the middle of the thing (look mode:\"source\" with crop shows it large), or at the piece itself with part:true.",
+                        FOLLOWER.name
+                    ));
+                }
+                let looked: Vec<&str> = tried.iter().map(|p| p.engine).collect();
+                return no_subject(doc, op, scene, &name, &looked, frames, video)
+                    .or_else(|e| fall_back(doc, op, &name, e));
+            }
+            Cut::Failed(e) => return Err(e),
+        };
         let frames = facts["frames"].as_u64().unwrap_or(0);
         let empty = facts["empty"].as_u64().unwrap_or(0);
         tried.push(Pass {
@@ -2954,8 +2997,10 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     };
     let held = facts["held"].as_u64().unwrap_or(0);
     if held > 0 {
+        let followed = facts["picked"]["followed"] == true;
+        let finder = if followed { FOLLOWER.name } else { "Vision" };
         note.push_str(&format!(
-            "; Vision lost the {looked} in {held} frame{}: {} there",
+            "; {finder} lost the {looked} in {held} frame{}: {} there",
             if held == 1 { "" } else { "s" },
             match output {
                 Output::Background => "the nearest found shape is taken out",
@@ -3202,11 +3247,11 @@ async fn cut(
     };
     let number = |name: &str| settings[name].as_f64().unwrap_or(0.0);
     // A longer part of an older cut-out may be made on a computer that has no model yet.
-    let follow = (settings["pick"][3] == true).then(|| crate::cutout_follow::folder(svc));
+    let follow = (settings["pick"][3] == true).then(|| FOLLOWER.home(&svc.config().data_dir));
     if follow.is_some()
-        && let Err(why) = crate::cutout_follow::ready(svc).await
+        && let Err(not_yet) = crate::local_models::ready(&FOLLOWER, svc.config()).await
     {
-        return Cut::Failed(format!("cut_out: {why}. Try again."));
+        return Cut::Failed(not_yet.words(FOLLOWER.name));
     }
     let (edge, made_name) = (&settings["edge"], settings["name"].as_str());
     let total = range.map_or(source.frames, |(first, end)| end - first);
@@ -4362,10 +4407,110 @@ pub(crate) mod call_tests;
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// A plain matte of a whole clip at 10 fps.
+    fn matte_job(
+        helper: PathBuf,
+        source: PathBuf,
+        target: PathBuf,
+        size: (usize, usize),
+        frames: usize,
+    ) -> Job {
+        Job {
+            helper,
+            source,
+            target,
+            video: true,
+            size,
+            fps: 10.0,
+            total: frames,
+            range: None,
+            clip_frames: frames,
+            cuts: Vec::new(),
+            figure: None,
+            engine: "subject",
+            drawn: None,
+            output: Output::Matte,
+            grow: 0.0,
+            feather: 0.0,
+            open_edges: 0.0,
+            crisp: false,
+            refine: 0.0,
+            holes: 0.0,
+            color: [255; 3],
+            invert: false,
+            step: 1,
+            points: 8,
+            pick: None,
+            marks: Vec::new(),
+            painter: Err(String::new()),
+            kept_mattes: None,
+            progress: Arc::default(),
+        }
+    }
+
+    /// Something 10 px wide in a full HD picture is cut out in every frame it was followed in.
+    #[test]
+    fn a_followed_thing_is_kept_however_small_it_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("kino-small-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let (clip, out, helper) = (dir.join("in.mp4"), dir.join("out.mp4"), dir.join("helper"));
+        let made = ffmpeg()
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=gray:s=1920x1080:r=10:d=1",
+            ])
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("skipping: no ffmpeg here");
+            return;
+        }
+        // Stands in for the model: a square that moves 7 px a frame, its matte then its label.
+        std::fs::write(
+            &helper,
+            "#!/usr/bin/perl\nbinmode STDIN; binmode STDOUT; $| = 1; my $n = 0;\nwhile (read(STDIN, $f, 1920*1080*4) == 1920*1080*4) {\n  for my $on (255, 1) {\n    my $p = chr(0) x (1920*1080);\n    substr($p, (601 + $_) * 1920 + 301 + 7 * $n, 10) = chr($on) x 10 for 0..9;\n    print $p;\n  }\n  $n++;\n}\n",
+        )
+        .expect("helper");
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let op = json!({ "points": [[15.9, 56.1], { "point": [18.1, 56.1], "at": 0.6 }] });
+        let mut pick = Pick::asked(&op, true).expect("spots").expect("a pick");
+        pick.follow = Some(dir.clone());
+        let mut job = matte_job(helper, clip, out.clone(), (1920, 1080), 10);
+        job.pick = Some(pick);
+        let picked = find_instances(&job, job.pick.as_ref().expect("a pick")).expect("found");
+        let made = run_cutout(&job, Some(&picked)).expect("run");
+        assert_eq!((made.frames, made.empty, made.blank), (10, 0, 0));
+        let report = picked.report(job.fps);
+        assert_eq!(report["lost"], json!([]));
+        let note = picked_note(&report, None);
+        assert!(note.contains("2 spots picked at frames 0 and 6"), "{note}");
+        let cut = ffmpeg()
+            .arg("-i")
+            .arg(&out)
+            .args(["-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"])
+            .output()
+            .expect("decode")
+            .stdout;
+        let shown = |frame: &[u8]| frame.iter().filter(|v| **v > 128).count();
+        let areas: Vec<usize> = cut.chunks(1920 * 1080).map(shown).collect();
+        assert_eq!(areas.len(), 10);
+        assert!(
+            areas.iter().all(|area| (60..=140).contains(area)),
+            "{areas:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A span of a clip cuts out only what it plays, and frame n of the file is still frame n.
     #[test]
     fn a_short_span_cuts_out_only_its_frames_and_lines_up() {
-        use super::*;
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("kino-range-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("mkdir");
@@ -4409,35 +4554,10 @@ mod tests {
 
         let progress = Arc::new(AtomicUsize::new(0));
         let job = Job {
-            helper,
-            source: clip,
-            target: out.clone(),
-            video: true,
-            size: (160, 90),
-            fps: 10.0,
             total: range.1 - range.0,
             range: Some(range),
-            clip_frames: 30,
-            cuts: Vec::new(),
-            figure: None,
-            engine: "subject",
-            drawn: None,
-            output: Output::Matte,
-            grow: 0.0,
-            feather: 0.0,
-            open_edges: 0.0,
-            crisp: false,
-            refine: 0.0,
-            holes: 0.0,
-            color: [255; 3],
-            invert: false,
-            step: 1,
-            points: 8,
-            pick: None,
-            marks: Vec::new(),
-            painter: Err(String::new()),
-            kept_mattes: None,
             progress: progress.clone(),
+            ..matte_job(helper, clip, out.clone(), (160, 90), 30)
         };
         let made = run_cutout(&job, None).expect("run");
         assert_eq!((made.frames, progress.load(Ordering::Relaxed)), (13, 13));
@@ -4520,8 +4640,6 @@ mod tests {
         assert_eq!(note(&facts, &layer), "");
         let _ = std::fs::remove_dir_all(&dir);
     }
-
-    use super::*;
 
     #[test]
     fn sampled_frames_give_shape_rows_and_where_the_subject_is_lost_as_the_original() {
