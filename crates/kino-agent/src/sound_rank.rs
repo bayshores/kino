@@ -7,14 +7,15 @@
 //! - match: how close the sound is to the words (CLAP text-to-audio cosine, 0 to 100);
 //! - taste: the person's `use` and `no` on sounds: the closest used sound minus half the closest
 //!   rejected one, by centered cosine; with taste, score is 70% match and 30% taste, and a sound
-//!   the person said no to is last;
+//!   the person said no to in this project is last (a no in another project does not count);
 //! - near-duplicates (centered cosine above 0.95) fold into the best one, which lists the others;
 //! - when the words ask for a hit (whoosh, tap, click, knock, ...), clips past 2 s lose up to 40
 //!   points by length and clips of several hits up to 36; "short" asks for the length alone.
 //!
 //! The words' vectors are kept in `<data>/models/clap-words.json` (the newest 100), so the text
-//! model loads only for new words, and a search's ranks are kept in memory by its words and the
-//! size and modified time of each sound's record and of the taste file (the newest 32).
+//! model loads only for new words, and a search's ranks are kept in memory by its project, its
+//! words and the size and modified time of each sound's record and of the taste file (the newest
+//! 32).
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -28,10 +29,10 @@ use kino_ml::embeddings::{
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
+use crate::taste_file::{self, Taste};
+
 /// Sounds closer than this (centered cosine) fold into the best of them (`SFX_DUPLICATE`).
 const SFX_DUPLICATE: f32 = 0.95;
-/// Liked and rejected sounds kept, each (`TASTE_LIMITS.kept`).
-const TASTE_KEPT: usize = 60;
 /// Word prompts whose CLAP vectors are kept on disk, the oldest dropped first.
 const WORDS_KEPT: usize = 100;
 /// Searches whose ranks are kept in memory, the oldest dropped first.
@@ -46,7 +47,7 @@ static SHORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bshort\b").ex
 
 /// Ranks by search key, oldest first.
 static RANKS: Mutex<VecDeque<(String, Value)>> = Mutex::new(VecDeque::new());
-/// One taste or word-cache write at a time.
+/// One word-cache write at a time.
 static WRITES: Mutex<()> = Mutex::new(());
 
 /// Rounds to the nearest integer with halves rounded toward +infinity.
@@ -137,13 +138,6 @@ pub(crate) struct Entry {
     pub vector: Option<Vec<f32>>,
     pub seconds: f64,
     pub onsets: u32,
-}
-
-/// The person's sound taste: liked and rejected entries, newest first.
-#[derive(Debug, Default)]
-pub(crate) struct Taste {
-    pub liked: Vec<Value>,
-    pub rejected: Vec<Value>,
 }
 
 /// One ranked sound (`rankSounds` row).
@@ -328,34 +322,22 @@ fn taste_file(data_dir: &Path) -> PathBuf {
     data_dir.join("sound-taste.json")
 }
 
-/// The person's sound taste (`createSongTaste.read`): nothing when the file is missing or bad.
-pub(crate) fn read_taste(data_dir: &Path) -> Taste {
-    let Some(saved) = fs::read(taste_file(data_dir))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-    else {
-        return Taste::default();
-    };
-    let list = |key: &str| saved[key].as_array().cloned().unwrap_or_default();
-    Taste {
-        liked: list("liked"),
-        rejected: list("rejected"),
-    }
+/// The person's sound taste as `project` sees it (taste_file.rs).
+pub(crate) fn read_taste(data_dir: &Path, project: &str) -> Taste {
+    taste_file::read(&taste_file(data_dir), project)
 }
 
 fn write_json(file: &Path, value: &Value) -> std::io::Result<()> {
     kino_store::write_atomic(file, &serde_json::to_vec(value)?).map(drop)
 }
 
-/// Keeps a measured sound as liked (`use`) or rejected (`no`): it moves to the front of that list
-/// and leaves the other, 60 kept in each (`mark` with `tasteEntry`).
+/// Keeps a measured sound as liked (`use`) or rejected (`no`) in `project` (`tasteEntry`).
 pub(crate) fn mark_taste(
     data_dir: &Path,
+    project: &str,
     liked: bool,
     record: &crate::inspire_sounds::SoundRef,
 ) -> std::io::Result<()> {
-    let _one = WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let mut taste = read_taste(data_dir);
     let embedding = record
         .sound
         .as_ref()
@@ -369,19 +351,7 @@ pub(crate) fn mark_taste(
     let entry = json!({ "id": record.id, "title": record.title, "creator": creator,
         "source": "youtube", "bpm": null, "features": null, "embedding": embedding,
         "energy": null, "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true) });
-    let (list, other) = if liked {
-        (&mut taste.liked, &mut taste.rejected)
-    } else {
-        (&mut taste.rejected, &mut taste.liked)
-    };
-    other.retain(|item| item["id"].as_str() != Some(record.id.as_str()));
-    list.retain(|item| item["id"].as_str() != Some(record.id.as_str()));
-    list.insert(0, entry);
-    list.truncate(TASTE_KEPT);
-    write_json(
-        &taste_file(data_dir),
-        &json!({ "liked": taste.liked, "rejected": taste.rejected }),
-    )
+    taste_file::mark(&taste_file(data_dir), project, liked, entry)
 }
 
 fn words_file(data_dir: &Path) -> PathBuf {
@@ -431,11 +401,12 @@ fn stamp(file: &Path) -> String {
 }
 
 /// A sounds search's ranks (`soundRanks`): `{id: {id, match, taste, score, alike?, why?, order}}`
-/// for its measured sounds with a CLAP vector; empty when none has one. Kept by the words and the
-/// size and modified time of each record and of the taste file. Blocking (it may load the model).
-pub(crate) fn sound_ranks(data_dir: &Path, query: &str, ids: &[String]) -> Value {
+/// for its measured sounds with a CLAP vector; empty when none has one. Kept by the project, the
+/// words and the size and modified time of each record and of the taste file. Blocking (it may
+/// load the model).
+pub(crate) fn sound_ranks(data_dir: &Path, project: &str, query: &str, ids: &[String]) -> Value {
     let mut key = format!(
-        "{}|{query}|{}",
+        "{}|{project}|{query}|{}",
         data_dir.display(),
         stamp(&taste_file(data_dir))
     );
@@ -473,7 +444,12 @@ pub(crate) fn sound_ranks(data_dir: &Path, query: &str, ids: &[String]) -> Value
     let (ranks, keep) = if entries.iter().any(|e| e.vector.is_some()) {
         let prompt = sfx_prompt(query);
         let vector = words_vector(data_dir, &prompt);
-        let rows = rank_sounds(&entries, vector.as_deref(), &read_taste(data_dir), query);
+        let rows = rank_sounds(
+            &entries,
+            vector.as_deref(),
+            &read_taste(data_dir, project),
+            query,
+        );
         // Words the installed model could not embed this time are tried again next call.
         let keep = vector.is_some() || !crate::sound_heard::clap_text_installed(data_dir);
         (ranks_value(&rows), keep)

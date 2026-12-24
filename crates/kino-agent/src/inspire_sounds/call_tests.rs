@@ -172,6 +172,31 @@ async fn an_inspire_sounds_search_measures_and_imports_a_youtube_sound() {
         )
     );
     let person = CallerContext::for_channel("desktop");
+    // A no in another video ranks the sound last there, and changes nothing in this one.
+    let other = create_sample_project(&svc, "Another video").await;
+    let in_other = async |caller: &CallerContext, mut input: serde_json::Value| {
+        input["project"] = json!(other);
+        svc.call(ToolVerb::Library, input, caller.clone()).await
+    };
+    let agent = CallerContext::for_channel("test");
+    let search = json!({ "topic": "inspire", "search": "door knock", "kind": "sounds" });
+    in_other(&agent, search).await.expect("search there");
+    let no = json!({ "topic": "inspire", "name": "no yt:knock000001" });
+    let marked = in_other(&person, no).await.expect("no");
+    assert_eq!(
+        marked.text,
+        "No: Door knock. Counts in this video only; the agent hears it on its next call."
+    );
+    let there = in_other(&agent, sounds_1.clone()).await.expect("there");
+    assert!(
+        there.text.contains(" · taste 0 (you said no)\n"),
+        "{}",
+        there.text
+    );
+    let here = call(ToolVerb::Library, sounds_1.clone())
+        .await
+        .expect("here");
+    assert_eq!(here.text, ranked.text);
     let marked = svc
         .call(ToolVerb::Library, mark, person)
         .await
@@ -186,7 +211,9 @@ async fn an_inspire_sounds_search_measures_and_imports_a_youtube_sound() {
         heard,
         Some(json!("use sound yt:knock000001 \"Door knock\""))
     );
-    let ranked = call(ToolVerb::Library, sounds_1).await.expect("tasted");
+    let ranked = call(ToolVerb::Library, sounds_1.clone())
+        .await
+        .expect("tasted");
     assert!(
         ranked.text.starts_with(
             "[inbox] use sound yt:knock000001 \"Door knock\"\nsounds 1 \"door knock\" ranked by match to the words and your taste:"
@@ -196,6 +223,10 @@ async fn an_inspire_sounds_search_measures_and_imports_a_youtube_sound() {
         "{}",
         ranked.text
     );
+
+    // The use here does not take back the no there.
+    let there = in_other(&agent, sounds_1.clone()).await.expect("there");
+    assert!(there.text.contains(" · taste 0 (you said no)\n"));
 
     let import = json!({ "action": "import", "source": "yt:knock000001" });
     let imported = call(ToolVerb::Project, import).await.expect("import");

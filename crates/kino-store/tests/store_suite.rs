@@ -979,9 +979,9 @@ async fn agent_state_lru_rotation_current_house_and_taste() {
     }
     let taste_size = fs::metadata(taste.file()).unwrap().len();
     assert!(taste_size <= 200, "taste log exceeded cap: {taste_size}");
-    let entries = taste.read_all().unwrap();
-    assert!(!entries.is_empty());
-    assert_eq!(entries.last().unwrap()["round"], "r9");
+    let kept = fs::read_to_string(taste.file()).unwrap();
+    let newest: Value = serde_json::from_str(kept.lines().last().unwrap()).unwrap();
+    assert_eq!(newest["round"], "r9");
 
     // Remove cleans up agent state & events
     agent.remove("p1").await.unwrap();

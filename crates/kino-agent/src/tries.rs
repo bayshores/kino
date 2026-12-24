@@ -8,7 +8,6 @@ use std::collections::HashSet;
 
 use chrono::Utc;
 use kino_schema::{Document, LayerType};
-use kino_store::agent_state::TasteRejections;
 use kino_store::{AgentState, HouseMemoryRecord, RecentDeckEntry};
 use serde_json::{Value, json};
 
@@ -94,40 +93,25 @@ fn brief_ask_text(state: &AgentState, input: &Value) -> String {
     String::new()
 }
 
-fn style_rejected_tags(state: &AgentState) -> Vec<String> {
-    state
-        .brief
-        .as_ref()
-        .and_then(|b| b["style"]["rejected"].as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect()
-}
-
-/// Read explicit user rejections from `svc.taste_log()` merged with project `style.rejected`.
-/// Positive winners are ignored so recall never locks style.
-pub fn read_taste_rejections(svc: &AgentService, state: &AgentState) -> TasteRejections {
-    let mut rej = svc.taste_log().read_rejections().unwrap_or_default();
-    for tag in style_rejected_tags(state) {
-        if !rej.tags.iter().any(|t| t == &tag) {
-            rej.tags.push(tag);
-        }
-    }
-    rej
+/// What the person rejected in this project (`style.rejected`): style tags, fonts and moves, in
+/// lower case. A no in one project says nothing about the next one.
+pub(crate) fn rejected_tags(state: &AgentState) -> HashSet<String> {
+    let rejected = (state.brief.as_ref()).and_then(|b| b["style"]["rejected"].as_array());
+    lower_set(
+        (rejected.into_iter().flatten())
+            .filter_map(Value::as_str)
+            .map(str::to_string),
+    )
 }
 
 /// Auto-generate and store 2 to 3 Recall-steered A/B/C sketch candidates from the brief,
-/// project footage/media, borrowed rhythm marks, `HouseMemory` / `recent_decks`, and explicit
-/// `TasteLog` rejections.
+/// project footage/media, borrowed rhythm marks, `HouseMemory` / `recent_decks`, and what the
+/// person rejected in this project.
 pub fn auto_create_sketch_round(
     state: &mut AgentState,
     doc: Option<&Document>,
     house: &[HouseMemoryRecord],
     recent_decks: &[RecentDeckEntry],
-    rejections: &TasteRejections,
     input: &Value,
 ) -> Result<Value, AgentError> {
     let ask = brief_ask_text(state, input);
@@ -182,10 +166,7 @@ pub fn auto_create_sketch_round(
         }
     }
 
-    let mut combined_tags = lower_set(rejections.tags.iter().cloned());
-    combined_tags.extend(style_rejected_tags(state));
-    let rejected_fonts = lower_set(rejections.fonts.iter().cloned());
-    let rejected_moves = lower_set(rejections.moves.iter().cloned());
+    let rejected_tags = rejected_tags(state);
 
     let count = input
         .get("count")
@@ -202,9 +183,7 @@ pub fn auto_create_sketch_round(
         rhythm_marks: &rhythm_marks,
         recent_fonts: &recent_fonts,
         recent_tags: &recent_tags,
-        rejected_fonts: &rejected_fonts,
-        rejected_moves: &rejected_moves,
-        rejected_tags: &combined_tags,
+        rejected_tags: &rejected_tags,
         count,
     };
     let options = crate::treatments::auto_sketch_candidates(&ctx);
@@ -239,7 +218,7 @@ pub fn create_try_round(state: &mut AgentState, input: &Value) -> Result<Value, 
         && (input.get("kind").and_then(Value::as_str) == Some("sketch")
             || input.get("auto").and_then(Value::as_bool) == Some(true))
     {
-        return auto_create_sketch_round(state, None, &[], &[], &TasteRejections::default(), input);
+        return auto_create_sketch_round(state, None, &[], &[], input);
     }
 
     let question = input
@@ -837,7 +816,7 @@ mod tests {
                 "rev": 1,
                 "autoSeeded": true,
                 "fields": { "ask": [{ "text": "Cut a fast skate edit", "at": "" }] },
-                "style": { "rejected": ["poster"] }
+                "style": { "rejected": ["poster", "Anybody", "drift"] }
             })),
             ..AgentState::default()
         };
@@ -845,20 +824,8 @@ mod tests {
             house_rec("p1", "2026-12-01T00:00:00Z", "Bodoni Moda", "paper"),
             house_rec("p2", "2026-12-02T00:00:00Z", "Unbounded", "cobalt"),
         ];
-        let rejections = TasteRejections {
-            fonts: vec!["anybody".to_string()],
-            moves: vec!["drift".to_string()],
-            tags: vec![],
-        };
-        let round = auto_create_sketch_round(
-            &mut state,
-            None,
-            &house,
-            &[],
-            &rejections,
-            &json!({ "count": 3 }),
-        )
-        .expect("auto sketch round");
+        let round = auto_create_sketch_round(&mut state, None, &house, &[], &json!({ "count": 3 }))
+            .expect("auto sketch round");
         assert_eq!(round["kind"], "sketch");
         assert_eq!(round["status"], "waiting");
         let opts = round["options"].as_array().expect("options");

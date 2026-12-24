@@ -32,6 +32,7 @@ A note you send while the team works reaches every agent right away.
 
 ![team 1072 394 350](whats-new/2026-12-23-team.jpg)
 
+- A no to a song or sound stays in that video.
 - Your app icon stays when kino is closed.
 - What's new is a small card with pictures.
 - Say yes to an agent right in Claude Code.

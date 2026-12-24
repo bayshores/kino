@@ -290,11 +290,12 @@ pub(super) fn held(sound: &DnaSfxCandidate) -> Option<(String, Playable)> {
 /// first. Also returns why a pick could not come in.
 pub(crate) async fn import_dna_sfx_targets(
     svc: &AgentService,
+    project: &str,
     sound_dna: &kino_schema::SoundDna,
     media: &mut Vec<MediaRecord>,
 ) -> (Vec<kino_blocks::ResolvedSfxTarget>, Vec<String>) {
     let candidates = collect_editorial_dna_candidates(svc, media);
-    let picks = pick_dna_sounds(svc, sound_dna, &candidates);
+    let picks = pick_dna_sounds(svc, project, sound_dna, &candidates);
     let catalog = Library::load(svc).map(|library| library.catalog);
     let mut playable: HashMap<String, Playable> = candidates.iter().filter_map(held).collect();
     let mut problems = Vec::new();
@@ -330,16 +331,18 @@ pub(crate) async fn import_dna_sfx_targets(
     (playable_targets(picks, &playable), problems)
 }
 
-/// The candidate that fits each accent best. An accent that no candidate fits has no pick.
+/// The candidate that fits each accent best, with the person's sound taste as `project` sees it.
+/// An accent that no candidate fits has no pick.
 pub(super) fn pick_dna_sounds(
     svc: &AgentService,
+    project: &str,
     sound_dna: &kino_schema::SoundDna,
     candidates: &[DnaSfxCandidate],
 ) -> Vec<DnaPick> {
     if candidates.is_empty() {
         return Vec::new();
     }
-    let taste = crate::sound_rank::read_taste(&svc.config().data_dir);
+    let taste = crate::sound_rank::read_taste(&svc.config().data_dir, project);
     let mut accents = sound_dna.accents.clone();
     if accents.is_empty() {
         accents.push(kino_schema::AccentDna {
@@ -495,7 +498,7 @@ pub(crate) async fn apply_from_dna(
         .ok_or_else(|| format!("place_sounds {{from:\"dna\"}}: no scene \"{scene_id}\"."))?;
 
     let mut media = svc.media().read_all_records().unwrap_or_default();
-    let (targets, problems) = import_dna_sfx_targets(svc, &dna.sound, &mut media).await;
+    let (targets, problems) = import_dna_sfx_targets(svc, &doc.id, &dna.sound, &mut media).await;
     if targets.is_empty() {
         let mut refusal = "place_sounds {from:\"dna\"}: no non-game editorial SFX candidates found in project media, inspire sounds, or sound library."
             .to_string();

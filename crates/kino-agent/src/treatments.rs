@@ -885,8 +885,6 @@ pub(crate) struct AutoSketchContext<'a> {
     pub rhythm_marks: &'a [f64],
     pub recent_fonts: &'a HashSet<String>,
     pub recent_tags: &'a HashSet<String>,
-    pub rejected_fonts: &'a HashSet<String>,
-    pub rejected_moves: &'a HashSet<String>,
     pub rejected_tags: &'a HashSet<String>,
     pub count: usize,
 }
@@ -2714,24 +2712,13 @@ fn stable_hash(input: &str) -> u64 {
     h
 }
 
-fn grammar_rejected(
-    grammar: &EditorialGrammar,
-    rejected_fonts: &HashSet<String>,
-    rejected_moves: &HashSet<String>,
-    rejected_tags: &HashSet<String>,
-) -> bool {
+fn grammar_rejected(grammar: &EditorialGrammar, rejected_tags: &HashSet<String>) -> bool {
     let disp = grammar.display_font.to_ascii_lowercase();
     let cap = grammar.caption_font.to_ascii_lowercase();
     let mv = grammar.move_name.to_ascii_lowercase();
     let pal = grammar.palette.to_ascii_lowercase();
     let name = grammar.name.to_ascii_lowercase();
     let id = grammar.id.to_ascii_lowercase();
-    if rejected_fonts.contains(&disp) || rejected_fonts.contains(&cap) {
-        return true;
-    }
-    if rejected_moves.contains(&mv) {
-        return true;
-    }
     if rejected_tags.contains(&pal)
         || rejected_tags.contains(&mv)
         || rejected_tags.contains(&name)
@@ -2799,8 +2786,6 @@ pub(crate) fn select_editorial_grammar(
     ask: &str,
     house: &[HouseMemoryRecord],
     recent_decks: &[RecentDeckEntry],
-    rejected_fonts: &HashSet<String>,
-    rejected_moves: &HashSet<String>,
     rejected_tags: &HashSet<String>,
     preferred_polarity: Option<GradePolarity>,
 ) -> EditorialGrammar {
@@ -2820,7 +2805,7 @@ pub(crate) fn select_editorial_grammar(
     let all = editorial_grammars();
     let eligible: Vec<EditorialGrammar> = all
         .iter()
-        .filter(|g| !grammar_rejected(g, rejected_fonts, rejected_moves, rejected_tags))
+        .filter(|g| !grammar_rejected(g, rejected_tags))
         .cloned()
         .collect();
     let pool = if eligible.is_empty() { all } else { eligible };
@@ -2932,7 +2917,7 @@ pub(crate) fn select_contrasting_grammars(
 
     let eligible: Vec<EditorialGrammar> = editorial_grammars()
         .into_iter()
-        .filter(|g| !grammar_rejected(g, ctx.rejected_fonts, ctx.rejected_moves, ctx.rejected_tags))
+        .filter(|g| !grammar_rejected(g, ctx.rejected_tags))
         .collect();
     if eligible.is_empty() {
         return Vec::new();
@@ -3057,7 +3042,7 @@ pub(crate) fn select_contrasting_grammars(
 }
 
 /// Auto-generate 2 to 3 distinct, non-repetitive A/B/C sketch options backed by the 8 cinema-grade
-/// editorial grammars, strictly excluding explicit `TasteLog` rejections and rotating away from
+/// editorial grammars, strictly excluding what the person rejected in this project and rotating away from
 /// `HouseMemory`.
 pub(crate) fn auto_sketch_candidates(ctx: &AutoSketchContext<'_>) -> Vec<Value> {
     let target = if ctx.count == 0 {
@@ -3562,12 +3547,10 @@ mod tests {
             .into_iter()
             .map(String::from)
             .collect();
-        let rejected_fonts: HashSet<String> = ["mattone"].into_iter().map(String::from).collect();
-        let rejected_moves: HashSet<String> = ["subject-matte-wipe"]
+        let rejected_tags: HashSet<String> = ["whip", "mattone", "subject-matte-wipe"]
             .into_iter()
             .map(String::from)
             .collect();
-        let rejected_tags: HashSet<String> = ["whip"].into_iter().map(String::from).collect();
         let ctx = AutoSketchContext {
             ask: "Make a crisp 20s product launch cut",
             project_id: "proj-new",
@@ -3576,8 +3559,6 @@ mod tests {
             rhythm_marks: &rhythm,
             recent_fonts: &recent_fonts,
             recent_tags: &recent_tags,
-            rejected_fonts: &rejected_fonts,
-            rejected_moves: &rejected_moves,
             rejected_tags: &rejected_tags,
             count: 3,
         };
@@ -3593,8 +3574,8 @@ mod tests {
             let mv = c["move"].as_str().unwrap();
             let pol = c["polarity"].as_str().unwrap();
             assert!(!BANNED_DEFAULT_FONTS.contains(&disp.to_ascii_lowercase().as_str()));
-            assert!(!rejected_fonts.contains(&disp.to_ascii_lowercase()));
-            assert!(!rejected_moves.contains(&mv.to_ascii_lowercase()));
+            assert!(!rejected_tags.contains(&disp.to_ascii_lowercase()));
+            assert!(!rejected_tags.contains(&mv.to_ascii_lowercase()));
             assert!(!rejected_tags.contains(&pal.to_ascii_lowercase()));
             assert!(
                 !recent_fonts.contains(&disp.to_ascii_lowercase()),
@@ -3717,8 +3698,6 @@ mod tests {
             "Launch trailer for our cloud runtime",
             &house,
             &[],
-            &empty,
-            &empty,
             &empty,
             None,
         );
