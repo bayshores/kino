@@ -16,10 +16,13 @@ use crate::pixels::{MAX_FLASHES, RgbaFrame};
 /// Cells across the 1024 px screen the guidance measures on.
 const SCREEN: (f64, f64) = (1024.0, 768.0);
 const CELL: f64 = SCREEN.0 / 48.0;
-/// The guidance's block in cells, a patch of a quarter of it, and how many cells that is.
+/// The guidance's block in cells, how many cells a quarter of it is, and patches of that size.
+/// Stripes that fit a whole number of times into a patch keep its light the same however fast they
+/// pass, so there are three shapes: no pair of black and white stripes over 90 px (at 1080p) does
+/// that in all of them.
 const BLOCK: (usize, usize) = (16, 12);
-const PATCH: (usize, usize) = (8, 6);
-const QUARTER: usize = PATCH.0 * PATCH.1;
+const QUARTER: usize = 48;
+const PATCHES: [(usize, usize); 3] = [(8, 6), (7, 7), (6, 8)];
 /// A cell's change belongs to its patch's when it is this close, in seconds.
 const TOGETHER: f64 = 0.1;
 /// Changes in the fewest flashes that are too many.
@@ -319,6 +322,14 @@ fn join(out: &mut Vec<Flashes>, now: Flashes) {
     last.to = to;
 }
 
+/// A patch whose light goes back and forth too often: its left top cell, its cells across and down,
+/// and when it turns.
+struct Restless {
+    corner: (usize, usize),
+    size: (usize, usize),
+    ticks: Vec<usize>,
+}
+
 fn stretches_of(frames: &[(usize, Cells)], rate: f64, kind: Kind) -> Vec<Flashes> {
     let Some((_, first)) = frames.first() else {
         return Vec::new();
@@ -350,7 +361,7 @@ fn stretches_of(frames: &[(usize, Cells)], rate: f64, kind: Kind) -> Vec<Flashes
     }
 
     // The patches whose light or color goes back and forth too often, and when.
-    let size = (PATCH.0.min(cols), PATCH.1.min(rows));
+    let sizes = PATCHES.map(|size| (size.0.min(cols), size.1.min(rows)));
     let sums: Vec<Vec<Sums>> = (frames.iter())
         .map(|(_, frame)| {
             (0..kind.reads())
@@ -358,8 +369,9 @@ fn stretches_of(frames: &[(usize, Cells)], rate: f64, kind: Kind) -> Vec<Flashes
                 .collect()
         })
         .collect();
-    let mut patches: Vec<((usize, usize), Vec<usize>)> = Vec::new();
-    for corner in corners(cols, rows, size) {
+    let mut patches: Vec<Restless> = Vec::new();
+    let every = |size| corners(cols, rows, size).map(move |corner| (corner, size));
+    for (corner, size) in sizes.into_iter().flat_map(every) {
         for (color, sums) in colors.iter_mut().zip(&sums) {
             for (one, sum) in color.iter_mut().zip(sums) {
                 *one = sum.block(corner, size) / (size.0 * size.1) as f64;
@@ -367,12 +379,20 @@ fn stretches_of(frames: &[(usize, Cells)], rate: f64, kind: Kind) -> Vec<Flashes
         }
         let ticks = ticks_of(&colors);
         if too_many(&ticks) {
-            patches.push((corner, ticks));
+            patches.push(Restless {
+                corner,
+                size,
+                ticks,
+            });
         }
     }
 
     // Each second that starts with a change: what flashes together in it.
-    let mut starts: Vec<usize> = patches.iter().flat_map(|patch| &patch.1).copied().collect();
+    let mut starts: Vec<usize> = patches
+        .iter()
+        .flat_map(|patch| &patch.ticks)
+        .copied()
+        .collect();
     starts.sort_unstable();
     starts.dedup();
     let block = (BLOCK.0.min(cols), BLOCK.1.min(rows));
@@ -381,15 +401,16 @@ fn stretches_of(frames: &[(usize, Cells)], rate: f64, kind: Kind) -> Vec<Flashes
         let end = from + second;
         let mut lit = vec![false; cols * rows];
         let (mut worst, mut to) = (0, from);
-        for ((left, top), ticks) in &patches {
+        for patch in &patches {
+            let ((left, top), size, ticks) = (patch.corner, patch.size, &patch.ticks);
             let count = held(ticks, from, end);
             if count < TOO_MANY {
                 continue;
             }
             worst = worst.max(count / 2);
             to = to.max(ticks[ticks.partition_point(|&at| at <= end) - 1]);
-            for y in *top..top + size.1 {
-                for x in *left..left + size.0 {
+            for y in top..top + size.1 {
+                for x in left..left + size.0 {
                     let cell = y * cols + x;
                     lit[cell] |=
                         held(&cells[cell], from.saturating_sub(near), end + near) >= TOO_MANY;
@@ -454,16 +475,16 @@ pub(crate) fn swing(frames: &[(usize, Cells)], place: [f64; 4], kind: Kind) -> f
     let at = |share: f64, all: usize| (share * all as f64).round() as usize;
     let (left, top) = (at(place[0], cols), at(place[1], rows));
     let (right, bottom) = (at(place[2], cols), at(place[3], rows));
-    let size = (
-        PATCH.0.min(right.saturating_sub(left)),
-        PATCH.1.min(bottom.saturating_sub(top)),
-    );
+    let (wide, high) = (right.saturating_sub(left), bottom.saturating_sub(top));
+    let every = |(w, h): (usize, usize)| {
+        let size = (w.min(wide), h.min(high));
+        corners(wide, high, size).map(move |(x, y)| ((left + x, top + y), size))
+    };
     let sums: Vec<Sums> = (frames.iter())
         .map(|(_, frame)| Sums::of(cols, rows, |cell| kind.level(frame.color(cell))))
         .collect();
-    (corners(right - left, bottom - top, size))
-        .map(|(x, y)| (left + x, top + y))
-        .map(|corner| {
+    (PATCHES.into_iter().flat_map(every))
+        .map(|(corner, size)| {
             (sums.windows(2))
                 .map(|two| (two[1].block(corner, size) - two[0].block(corner, size)).abs())
                 .sum::<f64>()
@@ -518,6 +539,26 @@ mod tests {
         assert!(read_colors(lamp).is_empty(), "a small red lamp");
         // Black and red change brightness too: one stretch, not two.
         assert_eq!(blink(3, [255, 0, 0], 0).len(), 1);
+    }
+
+    #[test]
+    fn stripes_that_rush_past_flash_whatever_their_width() {
+        // Black and white, 8 pairs a second past each place, by the width of a pair in a picture
+        // 1920 px wide. Each of these (nearly) fits a whole number of times into one of the patches.
+        let worst = |pair: f64, across: bool| {
+            let pair = pair * 512.0 / 1920.0;
+            let found = read(|tick, x, y| {
+                let along = if across { x } else { y } as f64;
+                let at = along + 0.5 + tick as f64 * pair * 8.0 / 30.0;
+                u8::from((at / pair).fract() < 0.5) * 255
+            });
+            found.iter().map(|flash| flash.worst).max()
+        };
+        assert_eq!(worst(110.0, true), Some(8));
+        assert_eq!(worst(240.0, false), Some(8));
+        assert_eq!(worst(320.0, true), Some(8));
+        assert_eq!(worst(320.0, false), Some(8));
+        assert_eq!(worst(40.0, true), None, "fine texture");
     }
 
     #[test]
