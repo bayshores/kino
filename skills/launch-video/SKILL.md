@@ -85,10 +85,11 @@ When you did not make the project, and the person did not either, put `unofficia
 
 ## 5. Check and export
 
-Credit every file you imported first (the kino skill's render reference): the credits file is
-written with the video. `check {fix:"auto"}` and read what it moved, then `look {mode:"review"}`. Look at the frames as a stranger who has never
-heard of the project, and fix what they would not understand. Then
-`render {action:"start", quality:"final", out:"<folder>", wait:true}`.
+Credit every file you imported first (`{op:"credit"}`, in the kino skill's workspace reference): the
+credits file is written with the video. `check {fix:"auto"}` and read what it moved, then
+`look {mode:"review"}`. Look at the frames as a stranger who has never heard of the project, and fix
+what they would not understand. Then `render {action:"start", quality:"final", out:"<folder>",
+wait:true}`.
 
 kino stops for the person at the storyboard and later (the kino skill's stops reference). Only when
 the task says nobody can answer, use `read_as:"no_person"` as written there.
