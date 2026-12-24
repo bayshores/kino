@@ -64,6 +64,17 @@ fn answer(data: impl serde::Serialize, words: String) -> Result<ToolResponse, Ag
     Ok(ToolResponse::ok(data, words))
 }
 
+/// A project is deleted by `archive`. Only an id the call names is filled in, never the open one.
+fn delete_is_archive(input: &Value) -> ToolResponse {
+    let id = text(&input["options"], "id").or_else(|| text(input, "id"));
+    let call = json!({ "action": "archive", "id": id.as_deref().unwrap_or("<id>") });
+    ToolResponse::error(
+        "bad_input",
+        "A project is deleted with project archive: it moves to the trash and can be restored.",
+    )
+    .with_next(format!("project {call}"))
+}
+
 /// Runs one workspace action. `project` is the project the call names or the open one.
 pub async fn manage(
     svc: &AgentService,
@@ -380,8 +391,9 @@ pub async fn manage(
         }
         ("media", "credit") => media_credit(svc, options).await,
         ("media", "credits") => media_credits(svc, &need_project()?).await,
+        ("projects", "delete" | "remove" | "trash" | "archive") => Ok(delete_is_archive(input)),
         _ => Err(bad(format!(
-            "manage has no {resource} {action} in the native app. Resources: {RESOURCES} (library rules workspace)."
+            "manage has no {resource} {action}. Resources: {RESOURCES} (library {{topic:\"guide\", name:\"workspace\"}})."
         ))),
     }
 }
