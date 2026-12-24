@@ -27,6 +27,7 @@ pub(super) const GUIDES: &[(&str, &str)] = guides![
     "lettering",
     "light",
     "lines",
+    "loops",
     "match-cuts",
     "media",
     "motion",
