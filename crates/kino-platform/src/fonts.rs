@@ -65,18 +65,14 @@ pub fn is_valid_sfnt_font(bytes: &[u8]) -> bool {
 
 /// Default search directories for bundled `.ttf`/`.otf` dashboard fonts.
 ///
-/// Checks the macOS `.app` bundle's `Contents/Resources/fonts` directory (derived from
-/// `current_exe`), plus optional workspace root locations (`assets/fonts`, `crates/kino-ui/fonts`).
+/// Checks the `fonts` folder in [`crate::resources_dir`], plus optional workspace root locations
+/// (`assets/fonts`, `crates/kino-ui/fonts`).
 pub fn default_font_search_dirs(workspace_root: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(macos_dir) = exe.parent()
-        && let Some(contents_dir) = macos_dir.parent()
+    if let Some(bundle_fonts) = crate::resources_dir().map(|folder| folder.join("fonts"))
+        && bundle_fonts.is_dir()
     {
-        let bundle_fonts = contents_dir.join("Resources").join("fonts");
-        if bundle_fonts.is_dir() {
-            dirs.push(bundle_fonts);
-        }
+        dirs.push(bundle_fonts);
     }
     if let Some(root) = workspace_root {
         for rel in ["assets/fonts", "crates/kino-ui/fonts"] {

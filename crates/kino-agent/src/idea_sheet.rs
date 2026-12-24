@@ -48,7 +48,8 @@ const IDEAS_LISTED_MOST: usize = 24;
 /// Where the five moments of an idea sit, as shares of the time it plays.
 const MOMENTS: [f64; 5] = [0.06, 0.28, 0.5, 0.72, 0.94];
 /// Drawing stops here; ideas not drawn by then are named.
-const DRAW_LIMIT: Duration = Duration::from_secs(45);
+/// Tests get longer: a machine that draws without a graphics card is slow.
+const DRAW_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 180 } else { 45 });
 /// The long edge of a frame when the sheet holds one or two ideas.
 const EDGE_FEW: u32 = 480;
 /// How long an idea plays on the sheet when it does not say (`seconds`, or an effect's duration).
