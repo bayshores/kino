@@ -538,7 +538,6 @@ impl Mender {
             }
             self.spurs(&mut matte, area, frame, speck, keyed.plate);
             self.pieces(&mut matte, area, frame, speck, keyed.plate, &mut waiting);
-            self.drop_boxes(&mut matte, frame);
             keyed.after = matte;
         }
         self.repairs.filled += filled;
@@ -577,8 +576,9 @@ impl Mender {
         }
     }
 
-    /// A drop box is cleared, except inside a keep box.
-    fn drop_boxes(&mut self, matte: &mut [u8], frame: usize) {
+    /// A drop box is cleared, except inside a keep box. Last of all, in the finished frame: nothing
+    /// closes it again, and what looks for the figure does not see a hole in it.
+    pub fn clear_boxes(&mut self, matte: &mut [u8], frame: usize) {
         let now = |mark: &Mark| frame >= mark.frames.0 && frame < mark.frames.1;
         for m in 0..self.marks.len() {
             let mark = &self.marks[m];
@@ -1012,6 +1012,9 @@ mod tests {
             out.extend(mender.push(keyed, picture));
         }
         out.extend(mender.finish());
+        for (frame, (matte, _)) in out.iter_mut().enumerate() {
+            mender.clear_boxes(matte, frame);
+        }
         let seen = (out.iter().enumerate())
             .map(|(frame, (matte, _))| {
                 let thing = 96 + 4 * frame.clamp(6, 8) - 24;

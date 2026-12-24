@@ -5,7 +5,7 @@
 use rayon::prelude::*;
 
 /// A matte value at or above this is subject.
-const HALF: u8 = 128;
+pub(crate) const HALF: u8 = 128;
 /// Holes up to this share of the picture inside the subject are filled (`HOLE_SHARE`).
 pub const HOLE_SHARE: f64 = 0.01;
 /// The guided filter's radius in pixels: about one stair step of Vision's upscaled mask at 1080p.
@@ -143,7 +143,7 @@ fn box_columns(src: &[f32], dst: &mut [f32], width: usize, height: usize, r: usi
     }
 }
 
-fn box_blur(a: &mut [f32], tmp: &mut [f32], width: usize, height: usize, r: usize) {
+pub(crate) fn box_blur(a: &mut [f32], tmp: &mut [f32], width: usize, height: usize, r: usize) {
     box_rows(a, tmp, width, height, r);
     box_columns(tmp, a, width, height, r);
 }

@@ -31,6 +31,7 @@ use tokio::sync::Semaphore;
 
 use crate::AgentService;
 use crate::clean_background::{self, Backdrop};
+use crate::cutout_drawn::Models;
 use crate::cutout_matte::{
     DEFAULT_OPEN_EDGES, EdgeRefiner, HOLE_SHARE, HeldFrame, Holder, PLATE_FRAMES, PLATE_SIDE,
     Plate, PlateBuilder, REFINE_RADIUS, Steadier, clean_matte, crispen, fill_holes, finish_matte,
@@ -39,12 +40,16 @@ use crate::cutout_matte::{
 };
 use crate::cutout_mend::{Area, Keyed, Mark, Mender, SLIP, Seen};
 use crate::cutout_outline::{OUTLINE_POINTS, OUTLINE_STEP, outline_path_data, points_box};
+use crate::drawn_footage::{Footage, holds_drawings, kind_of};
 use crate::file_cache::{cache_key, file_stamp, prune};
 use crate::local_models::NotYet;
 use crate::numbers::round;
 use crate::reach_ops::Reached;
 use crate::refs::{RefKind, RefResolver};
 use crate::track_op::{cutout_helper, library_file, probe_video};
+
+mod line;
+use line::{Frame, Line, Redrawing, SHORT_SHOT, SIDE_BY_SIDE, shots};
 
 /// Bumped when the cut-out's look changes, so old kept files are not reused (4: a subject clip's
 /// edge is cleaned against the plate and takes the solid subject's color; 5: a lost subject is held
@@ -77,7 +82,7 @@ static TURNS: Semaphore = Semaphore::const_new(AT_ONCE);
 
 const BACKGROUND_OF: &str = "backgroundOf";
 const OUTPUTS: &[&str] = &["subject", "background", "silhouette", "matte", "outline"];
-const ENGINES: &[&str] = &["auto", "subject", "person", "color"];
+const ENGINES: &[&str] = &["auto", "subject", "person", "drawn", "color"];
 const FIELDS: &[&str] = &[
     "type",
     "op",
@@ -117,7 +122,7 @@ const FIELDS: &[&str] = &[
 ];
 
 pub fn help() -> &'static str {
-    "cut_out {layer, output?:\"subject\"|\"background\"|\"silhouette\"|\"matte\"|\"outline\", engine?:\"auto\"|\"subject\"|\"person\"|\"color\", grow?, feather?, color?, invert?, points?, exclude?, time?, keep?, drop?, openEdges?:\"extend\"|\"fade\"|\"keep\"|px, edge?:\"auto\"|\"crisp\"|\"soft\", refine?, fillHoles?, above?, behind?, name?, at?, dur?, until?, width?, step?, detail?}: Apple Vision finds the subject of a video or image layer on this computer (no download) and a copy of the layer named \"<layer>-<output>\" (or name) plays it right above the layer: subject keeps its own pixels around a clear background, background is the clip without its subject (what other frames of the shot show there, and paint where none does; keep boxes take a shadow away too), silhouette fills it with color (default #ffffff), matte is white on black (invert: black on white) for create_mask, outline is a path layer of the subject's edge that morphs with it (stroke color, width px, a shape every step frames of up to detail points). grow and feather are layer pixels. above puts the copy above that layer; behind names a text layer that goes behind the subject (the text moves right above the clip, the copy above the text). points [[x%,y%],...] keep only the objects under them (exclude drops some; time: file seconds where they were pointed), followed through the clip. keep and drop mend the cut-out by hand: lists of [x%,y%], [x%,y%,w%,h%] or {point|box, from?, to?} (scene seconds); sent again on the same layer they replace its cut-out, and Vision is not asked again. at, dur and until (scene seconds or \"cue:<name>\") give the copy its own span. engine \"color\" {layer, color?:\"auto\"|hex, keepInside?} clears the flat background of an image layer in place (the border's most common color, or color; keepInside clears only what joins the edge). Videos up to 1080p; the finished file is kept, so the same cut-out answers at once."
+    "cut_out {layer, output?:\"subject\"|\"background\"|\"silhouette\"|\"matte\"|\"outline\", engine?:\"auto\"|\"subject\"|\"person\"|\"drawn\"|\"color\", grow?, feather?, color?, invert?, points?, exclude?, time?, keep?, drop?, openEdges?:\"extend\"|\"fade\"|\"keep\"|px, edge?:\"auto\"|\"crisp\"|\"soft\", refine?, fillHoles?, above?, behind?, name?, at?, dur?, until?, width?, step?, detail?}: Apple Vision finds the subject of a video or image layer on this computer (no download) and a copy of the layer named \"<layer>-<output>\" (or name) plays it right above the layer: subject keeps its own pixels around a clear background, background is the clip without its subject (what other frames of the shot show there, and paint where none does; keep boxes take a shadow away too), silhouette fills it with color (default #ffffff), matte is white on black (invert: black on white) for create_mask, outline is a path layer of the subject's edge that morphs with it (stroke color, width px, a shape every step frames of up to detail points). grow and feather are layer pixels. above puts the copy above that layer; behind names a text layer that goes behind the subject (the text moves right above the clip, the copy above the text). points [[x%,y%],...] keep only the objects under them (exclude drops some; time: file seconds where they were pointed), followed through the clip. keep and drop mend the cut-out by hand: lists of [x%,y%], [x%,y%,w%,h%] or {point|box, from?, to?} (scene seconds); sent again on the same layer they replace its cut-out, and Vision is not asked again. at, dur and until (scene seconds or \"cue:<name>\") give the copy its own span. engine \"auto\" cuts a drawn character out with \"drawn\" (models fetched once), which follows its line. engine \"color\" {layer, color?:\"auto\"|hex, keepInside?} clears the flat background of an image layer in place (the border's most common color, or color; keepInside clears only what joins the edge). Videos up to 1080p; the finished file is kept, so the same cut-out answers at once."
 }
 
 /// at, until (scene seconds or "cue:<name>", resolved in apply) and dur (`cutOutSpan`).
@@ -653,7 +658,7 @@ pub fn prepare(obj: &mut Map<String, Value>, resolver: &mut RefResolver) -> Resu
         && !engine.as_str().is_some_and(|e| ENGINES.contains(&e))
     {
         return Err(format!(
-            "engine must be \"auto\", \"subject\", \"person\" or \"color\", not {engine}."
+            "engine must be \"auto\", \"subject\", \"person\", \"drawn\" or \"color\", not {engine}."
         ));
     }
     if let Some(edge) = obj.get("edge")
@@ -875,7 +880,10 @@ struct Job {
     cuts: Vec<usize>,
     /// A frame of the shot the figure is in. None: it is looked for in every shot.
     figure: Option<usize>,
+    /// The Vision engine.
     engine: &'static str,
+    /// The models that redraw what Vision found, for a drawn figure.
+    drawn: Option<Models>,
     output: Output,
     grow: f64,
     feather: f64,
@@ -898,6 +906,13 @@ struct Job {
     painter: Result<PathBuf, String>,
     /// Frames Vision has given back so far (the still-running answer's share done).
     progress: Arc<AtomicUsize>,
+}
+
+impl Job {
+    /// The part's first frame in the file.
+    fn first(&self) -> usize {
+        self.range.map_or(0, |(first, _)| first)
+    }
 }
 
 /// One sampled frame of a run: its index, the subject's box and its shape [cover, straight].
@@ -974,42 +989,10 @@ pub(crate) fn hex_color(value: &str) -> [u8; 3] {
     [r, g, b]
 }
 
-fn ffmpeg() -> Command {
+pub(crate) fn ffmpeg() -> Command {
     let mut cmd = Command::new(kino_render_gpu::FfmpegPipeConfig::default().ffmpeg_path);
     cmd.args(["-hide_banner", "-nostdin", "-v", "error"]);
     cmd
-}
-
-/// FFmpeg decodes the picture or clip to BGRA at the analysis size, the helper finds the matte of
-/// each frame, the matte is cleaned, steadied and finished here, and a second FFmpeg encodes the
-/// result. Each frame goes straight through; nothing is decoded twice.
-/// Whether a clip is drawn footage (`looksDrawn`): its first 48 frames at 96x54 gray hold
-/// drawings between moves. A failed read counts as not drawn, so the edge stays soft.
-async fn looks_drawn(source: &std::path::Path) -> bool {
-    let mut cmd = ffmpeg();
-    cmd.arg("-i").arg(source).args([
-        "-map",
-        "0:V:0",
-        "-an",
-        "-sn",
-        "-dn",
-        "-frames:v",
-        "48",
-        "-vf",
-        "scale=96:54:flags=area",
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "gray",
-        "pipe:1",
-    ]);
-    let read = tokio::task::spawn_blocking(move || cmd.stderr(Stdio::null()).output()).await;
-    match read {
-        Ok(Ok(out)) if out.status.success() => {
-            crate::cutout_matte::held_share(&out.stdout, 96 * 54) >= crate::cutout_matte::DRAWN_HELD
-        }
-        _ => false,
-    }
 }
 
 /// Seconds decoded before a part of the clip, so a picture held over its start is seen.
@@ -1101,7 +1084,7 @@ impl KeptMattes {
                 settings["file"],
                 settings["helper"],
                 settings["macOS"],
-                settings["engine"],
+                vision_engine(settings),
                 settings["pick"],
                 source.size,
                 source.fps,
@@ -1607,374 +1590,15 @@ fn build_plate(
     Ok((builder.finish(), 2 * found > looked))
 }
 
-/// A shot the copy plays for less than this many seconds is the end of one cut off, not the one with
-/// the figure.
-const SHORT_SHOT: f64 = 0.4;
-
-/// One shot of the part that is cut out: its frames [from, end), counted from the part's start.
-struct Shot {
-    from: usize,
-    end: usize,
-    /// Its empty background, for a subject clip's edges.
-    plate: Option<Plate>,
-    /// It is cut out. In a shot without the figure the matte takes whatever stands out there, so
-    /// nothing is shown.
-    shows: bool,
-}
-
-/// The shots of the part, each looked at by itself. The figure is in one of them (`Job::figure`), or
-/// in the next one with a subject when nothing is found there; nothing tells for sure that another
-/// shot shows it again, so the others stay empty. The person engine takes only people, never
-/// scenery, so it works in every shot.
-fn shots(job: &Job, picked: Option<&Picked>) -> Result<Vec<Shot>, String> {
-    let subject = job.video && job.output == Output::Subject;
-    let (first, end) = job.range.unwrap_or((0, job.clip_frames));
-    let cuts: Vec<usize> = (job.cuts.iter().copied())
-        .filter(|cut| job.video && *cut > first && *cut < end)
-        .collect();
-    let starts = std::iter::once(first).chain(cuts.iter().copied());
-    let mut shots: Vec<Shot> = (starts.zip(cuts.iter().copied().chain([end])))
-        .map(|(from, end)| Shot {
-            from: from - first,
-            end: end - first,
-            plate: None,
-            shows: job.figure.is_none() || cuts.is_empty(),
-        })
-        .collect();
-    let part = |shot: &Shot| match cuts.is_empty() {
-        true => job.range,
-        false => Some((first + shot.from, first + shot.end)),
-    };
-    if let Some(figure) = job.figure.filter(|_| !cuts.is_empty()) {
-        let at = figure.saturating_sub(first);
-        let main = (shots.iter().position(|shot| at < shot.end)).unwrap_or(shots.len() - 1);
-        let mut shown = main;
-        for (k, shot) in shots.iter_mut().enumerate().skip(main) {
-            let (plate, stays) = build_plate(job, picked, part(shot))?;
-            if stays || k == main {
-                shot.plate = plate.filter(|_| subject);
-            }
-            if stays {
-                shown = k;
-            }
-            // A pick follows the object of its own shot.
-            if stays || job.pick.is_some() {
-                break;
-            }
-        }
-        shots[shown].shows = true;
-    } else if subject {
-        for shot in &mut shots {
-            shot.plate = build_plate(job, picked, part(shot))?.0;
-        }
-    }
-    // The file may hold a frame more than its length says.
-    shots.last_mut().expect("a shot").end = usize::MAX;
-    Ok(shots)
-}
-
-/// How many frames of one cut-out are worked on side by side.
-const SIDE_BY_SIDE: usize = 6;
-
-/// A frame's matte and its picture (BGRA).
-type Frame = (Vec<u8>, Vec<u8>);
-
-/// What happens to the frames after Vision. Each frame's own work (its matte cleaned, its edge
-/// keyed, finished and packed) runs side by side; what looks at the frames around it (steadied,
-/// held, mended, filled, written) takes them in order.
-struct Line<'a> {
-    job: &'a Job,
-    /// The part's first frame in the file.
-    first: usize,
-    /// The shot is cut out (`Shot::shows`).
-    shows: bool,
-    /// One for each frame side by side; none where the edge is not keyed.
-    refiners: Vec<EdgeRefiner>,
-    steadier: Steadier<Vec<u8>>,
-    holder: Holder<Vec<u8>>,
-    mender: Mender,
-    backdrop: Option<Backdrop<'static>>,
-    to_encoder: Option<ChildStdin>,
-    made: Made,
-    seen: usize,
-    soft: usize,
-    emitted: usize,
-}
-
-impl Line<'_> {
-    /// Each shot by itself. A subject clip's edge is cleaned against the empty background of a
-    /// still shot.
-    fn start(&mut self, shot: &mut Shot) {
-        let (w, h) = self.job.size;
-        self.shows = shot.shows;
-        self.refiners.clear();
-        if self.job.video && self.job.output == Output::Subject {
-            let plate = shot.plate.take();
-            self.refiners = (0..SIDE_BY_SIDE)
-                .map(|_| EdgeRefiner::new(w, h, plate.clone()))
-                .collect();
-        }
-    }
-
-    fn has_plate(&self) -> bool {
-        self.refiners.first().is_some_and(EdgeRefiner::has_plate)
-    }
-
-    /// The refiner of each frame side by side, or none.
-    fn hands(refiners: &mut [EdgeRefiner]) -> Vec<Option<&mut EdgeRefiner>> {
-        let mut hands: Vec<_> = refiners.iter_mut().map(Some).collect();
-        hands.resize_with(SIDE_BY_SIDE, || None);
-        hands
-    }
-
-    /// The next frames of the shot, as Vision found them.
-    fn take(&mut self, frames: Vec<Frame>) -> Result<(), String> {
-        let (job, shows, (w, h)) = (self.job, self.shows, self.job.size);
-        // Without a plate a hole is judged once every frame around it is known (`Mender`), so it
-        // is not closed here.
-        let holes = match self.has_plate() || job.output == Output::Outline {
-            true => job.holes,
-            false => 0.0,
-        };
-        let cleaned: Vec<Frame> = (frames.into_par_iter())
-            .map(|(matte, picture)| {
-                let cleaned = if shows {
-                    let guide = luma_from_bgra(&picture);
-                    clean_matte(&matte, &guide, w, h, job.refine, holes)
-                } else {
-                    vec![0u8; w * h]
-                };
-                (cleaned, picture)
-            })
-            .collect();
-        let mut held = Vec::new();
-        for (matte, picture) in cleaned {
-            for (matte, picture) in self.steadier.push(matte, picture) {
-                self.account(&matte);
-                held.extend(self.holder.push(matte, picture));
-            }
-        }
-        self.mend(held)
-    }
-
-    /// The shot is over: the frames still waiting come out.
-    fn end(&mut self) -> Result<(), String> {
-        let mut held = Vec::new();
-        for (matte, picture) in self.steadier.finish() {
-            self.account(&matte);
-            held.extend(self.holder.push(matte, picture));
-        }
-        held.extend(self.holder.finish());
-        self.made.held += self.holder.held;
-        self.steadier = Steadier::new(self.job.size.0, self.job.size.1);
-        self.holder = new_holder(self.job);
-        self.mend(held)?;
-        let rest = self.mender.cut();
-        self.emit(rest)?;
-        match (self.backdrop.as_mut(), self.to_encoder.as_mut()) {
-            (Some(backdrop), Some(to)) => backdrop.shot_ends(to),
-            _ => Ok(()),
-        }
-    }
-
-    /// What Vision found, frame by frame in order (the receipt's counts, boxes and outline).
-    fn account(&mut self, matte: &[u8]) {
-        let (job, made, (w, h)) = (self.job, &mut self.made, self.job.size);
-        let index = made.frames;
-        made.frames += 1;
-        job.progress.fetch_add(1, Ordering::Relaxed);
-        if is_empty(matte) {
-            made.empty += 1;
-        }
-        if index.is_multiple_of(8) {
-            let (s, f) = soft_counts(matte);
-            self.seen += s;
-            self.soft += f;
-        }
-        // A file's boxes are read from the frames it shows (`emit`); an outline's from Vision's.
-        if job.output == Output::Outline && index.is_multiple_of(BOX_STEP) {
-            let (found, shape) = box_and_shape(matte, w, h);
-            made.boxes.push((self.first + index, found, shape));
-        }
-        if job.output == Output::Outline && index.is_multiple_of(job.step) {
-            let (ow, oh) = made.outline_size;
-            let small = crate::cutout_outline::shrink(matte, w, h, ow, oh);
-            let traced = crate::cutout_outline::trace_outline(&small, ow, oh, job.points);
-            made.outline.push((self.first + index, traced));
-        }
-    }
-
-    /// A subject clip's edge is keyed against the empty background (a held frame's own matte in
-    /// and around its neighbor's when there is a plate). Holes and loose pieces are mended once
-    /// the edge was keyed, a few frames later than it.
-    fn mend(&mut self, held: Vec<HeldFrame<Vec<u8>>>) -> Result<(), String> {
-        let (job, (w, h)) = (self.job, self.job.size);
-        if job.output == Output::Outline {
-            return Ok(());
-        }
-        let mut held = held.into_iter();
-        loop {
-            let some: Vec<_> = held.by_ref().take(SIDE_BY_SIDE).collect();
-            if some.is_empty() {
-                return Ok(());
-            }
-            let keyed: Vec<_> = (some.into_par_iter())
-                .zip(Self::hands(&mut self.refiners))
-                .map(|((matte, picture, own), refiner)| {
-                    let Some(refiner) = refiner else {
-                        return (matte.clone(), matte, Vec::new(), picture);
-                    };
-                    let grown = |m: &[u8]| finish_matte(m, w, h, job.grow, 0.0, 0.0);
-                    let before = grown(&matte);
-                    let mut yuv = Vec::new();
-                    yuv_from_bgra(&picture, &mut yuv);
-                    let after = match own.filter(|_| refiner.has_plate()) {
-                        Some(own) => {
-                            let mut own = grown(&own);
-                            refiner.key(&yuv, &mut own, Some(&before));
-                            own
-                        }
-                        None => {
-                            let mut own = before.clone();
-                            refiner.key(&yuv, &mut own, None);
-                            own
-                        }
-                    };
-                    (before, after, yuv, picture)
-                })
-                .collect();
-            let plate = self.refiners.first().filter(|r| r.has_plate());
-            let mut ready = Vec::new();
-            for (before, after, yuv, picture) in keyed {
-                let keyed = Keyed {
-                    before,
-                    after,
-                    plate: plate.map(|refiner| (refiner, &yuv[..])),
-                };
-                ready.extend(self.mender.push(keyed, picture));
-            }
-            self.emit(ready)?;
-        }
-    }
-
-    /// The finished frames go to the file (a background's wait until their shot is over: any of
-    /// them may show what another hides).
-    fn emit(&mut self, ready: Vec<Frame>) -> Result<(), String> {
-        let (job, shows) = (self.job, self.shows);
-        let mut ready = ready.into_iter();
-        loop {
-            let some: Vec<_> = ready.by_ref().take(SIDE_BY_SIDE).collect();
-            if some.is_empty() {
-                return Ok(());
-            }
-            let from = self.emitted;
-            let drawn: Vec<_> = (some.into_par_iter())
-                .zip(Self::hands(&mut self.refiners))
-                .enumerate()
-                .map(|(k, ((matte, picture), refiner))| {
-                    // The box and shape of the frames the file shows (a held frame has its
-                    // neighbor's).
-                    let found = (from + k)
-                        .is_multiple_of(BOX_STEP)
-                        .then(|| box_and_shape(&matte, job.size.0, job.size.1));
-                    let blank = is_empty(&matte);
-                    (blank, found, finished(job, refiner, matte, picture, shows))
-                })
-                .collect();
-            for (blank, found, bytes) in drawn {
-                self.made.blank += usize::from(blank);
-                if let Some((found, shape)) = found {
-                    self.made
-                        .boxes
-                        .push((self.first + self.emitted, found, shape));
-                }
-                self.emitted += 1;
-                let Some(to) = self.to_encoder.as_mut() else {
-                    continue;
-                };
-                match self.backdrop.as_mut() {
-                    Some(backdrop) if shows => backdrop.push(&bytes, to)?,
-                    Some(backdrop) => backdrop.skip(to)?,
-                    None => to
-                        .write_all(&bytes)
-                        .map_err(|e| format!("FFmpeg stopped taking frames: {e}"))?,
-                }
-            }
-        }
-    }
-}
-
-/// A file's frames hold the last good shape where Vision lost the subject (an outline holds and
-/// fades on its own).
-fn new_holder(job: &Job) -> Holder<Vec<u8>> {
-    match job.output {
-        Output::Outline => Holder::new(0, 0),
-        _ => Holder::new(job.size.0, job.size.1),
-    }
-}
-
-/// One frame as the file holds it, from its mended matte.
-fn finished(
-    job: &Job,
-    refiner: Option<&mut EdgeRefiner>,
-    mut matte: Vec<u8>,
-    mut picture: Vec<u8>,
-    shows: bool,
-) -> Vec<u8> {
-    let (w, h) = job.size;
-    let finished = match refiner {
-        // A subject clip (writeSubjectVideo): grown and keyed before (`mend`), its edge pixels
-        // recolored, smoothed against the picture when there is a plate, then made crisp,
-        // feathered and its open edges finished.
-        Some(refiner) => {
-            refiner.color(&mut picture, &matte);
-            if job.refine > 0.0 && refiner.has_plate() {
-                let luma = luma_from_bgra(&picture);
-                matte = refine_edges(&matte, &luma, w, h, job.refine);
-                // The smoothing closes the way into a notch of the key: what stays is a slip.
-                if job.holes > 0.0 {
-                    matte = fill_holes(&matte, w, h, SLIP);
-                }
-            }
-            if job.crisp {
-                crispen(&mut matte);
-            }
-            finish_subject(&matte, w, h, job.grow, job.feather, job.open_edges)
-        }
-        None => {
-            if job.crisp {
-                crispen(&mut matte);
-            }
-            finish_matte(&matte, w, h, job.grow, job.feather, job.open_edges)
-        }
-    };
-    let mut out = Vec::with_capacity(w * h * 4);
-    match job.output {
-        Output::Matte => out.extend(
-            finished
-                .iter()
-                .map(|v| if job.invert { 255 - v } else { *v }),
-        ),
-        Output::Subject => {
-            for (p, m) in picture.as_chunks::<4>().0.iter().zip(&finished) {
-                let alpha = (u32::from(p[3]) * u32::from(*m) + 127) / 255;
-                out.extend([p[2], p[1], p[0], alpha as u8]);
-            }
-        }
-        Output::Silhouette => {
-            for m in &finished {
-                out.extend([job.color[0], job.color[1], job.color[2], *m]);
-            }
-        }
-        Output::Background if shows => out = clean_background::holed(&picture, &finished, w, h),
-        Output::Background | Output::Outline => {}
-    }
-    out
-}
-
+/// FFmpeg decodes the picture or clip to BGRA at the analysis size, the helper finds the matte of
+/// each frame, the matte is cleaned, steadied and finished here (`Line`), and a second FFmpeg
+/// encodes the result. Each frame goes straight through; only a drawn figure's is decoded twice.
 fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
     let (w, h) = job.size;
     let mut shots = shots(job, picked)?;
+    let redrawing = (job.drawn.as_ref())
+        .map(|models| Redrawing::open(job, models))
+        .transpose()?;
     let mut decode = decoder(job)?;
     let decode_err = drain(&mut decode);
     // A pick's second pass reads its kept mattes instead of asking Vision again.
@@ -2001,7 +1625,6 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
     let mut writer = None;
     let mut reader = None;
     let mut decoded_here = None;
-    let first = job.range.map_or(0, |(first, _)| first);
     if let Some(helper) = helper.as_mut() {
         let mut to_helper = helper
             .stdin
@@ -2043,46 +1666,7 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         Some(child) => Some(child.stdin.take().ok_or("FFmpeg took no input.")?),
         None => None,
     };
-    let backdrop = (job.output == Output::Background).then(|| {
-        let painter = clean_background::painter(job.painter.clone());
-        Backdrop::new(w, h, job.target.with_extension("frames"), painter)
-    });
-    let marks = job.marks.iter().map(|mark| Mark {
-        frames: (
-            mark.frames.0.saturating_sub(first),
-            mark.frames.1.saturating_sub(first),
-        ),
-        ..mark.clone()
-    });
-    let made = Made {
-        frames: 0,
-        empty: 0,
-        held: 0,
-        blank: 0,
-        left: Vec::new(),
-        picked: None,
-        repairs: Value::Null,
-        filled: Value::Null,
-        soft: 0.0,
-        boxes: Vec::new(),
-        outline: Vec::new(),
-        outline_size: crate::cutout_outline::outline_size(w, h),
-    };
-    let mut line = Line {
-        job,
-        first,
-        shows: true,
-        refiners: Vec::new(),
-        steadier: Steadier::new(w, h),
-        holder: new_holder(job),
-        mender: Mender::new(w, h, job.fps, job.holes > 0.0, marks.collect()),
-        backdrop,
-        to_encoder,
-        made,
-        seen: 0,
-        soft: 0,
-        emitted: 0,
-    };
+    let mut line = Line::new(job, redrawing, to_encoder);
     line.start(&mut shots[0]);
     let mut failure: Option<String> = None;
     let mut unpacked = Vec::with_capacity(w * h * 2);
@@ -2126,7 +1710,7 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
             Err(e) => Err(format!("FFmpeg: {e}")),
         })
     };
-    let (mut shot, mut taken, mut left) = (0, 0, 0);
+    let (mut shot, mut taken) = (0, 0);
     while failure.is_none()
         && let Some(frame) = next(true)
     {
@@ -2156,9 +1740,6 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
             }
         }
         taken += some.len();
-        if !shots[shot].shows {
-            left += some.len();
-        }
         if keep_mattes.is_some() && raw_bytes <= MAX_KEPT_MATTES / 2 {
             let from = taken - some.len();
             let packed: Vec<_> = (some.par_iter().enumerate())
@@ -2177,27 +1758,7 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
     if failure.is_none() {
         failure = line.end().err();
     }
-    let Line {
-        mut mender,
-        backdrop,
-        to_encoder,
-        mut made,
-        seen,
-        soft,
-        ..
-    } = line;
-    if let Some(backdrop) = backdrop {
-        made.filled = clean_background::facts(&backdrop.filled, first, job.fps);
-    }
-    // The shots without the figure are said as such, not as frames it was lost in.
-    made.empty = made.empty.saturating_sub(left);
-    made.blank = made.blank.saturating_sub(left);
-    made.left = (shots.iter())
-        .filter(|shot| !shot.shows)
-        .map(|shot| [first + shot.from, first + shot.end.min(taken)])
-        .collect();
-    made.repairs = repairs_facts(&mut mender, first, job.fps);
-    drop(to_encoder);
+    let made = line.done(&shots, taken);
     drop(frames);
     drop(decoded_here);
     if failure.is_some() {
@@ -2262,11 +1823,6 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         let report = picked.map_or(Value::Null, |p| p.report(job.fps));
         kept.write(&raw, &report);
     }
-    made.soft = if seen > 0 {
-        (1000.0 * soft as f64 / seen as f64).round() / 1000.0
-    } else {
-        0.0
-    };
     Ok(made)
 }
 
@@ -2532,6 +2088,14 @@ pub(crate) fn uploaded(record: &kino_store::MediaRecord) -> Option<UploadedMedia
         .and_then(|v| serde_json::from_value(v).ok())
 }
 
+/// The Vision engine that settings name: a drawn figure is redrawn from the subject one's shape.
+fn vision_engine(settings: &Value) -> &'static str {
+    match settings["engine"] == "person" {
+        true => "person",
+        false => "subject",
+    }
+}
+
 /// The engine to run and the helper, or the plain reason none can run here.
 fn choose_engine(
     svc: &AgentService,
@@ -2548,6 +2112,7 @@ fn choose_engine(
     match asked {
         "person" => cutout_helper(svc, what, "person").map(|(p, i)| (p, i, "person")),
         "subject" => cutout_helper(svc, what, "subject").map(|(p, i)| (p, i, "subject")),
+        "drawn" => cutout_helper(svc, what, "redraw").map(|(p, i)| (p, i, "drawn")),
         _ => match cutout_helper(svc, what, "subject") {
             Ok((p, i)) => Ok((p, i, "subject")),
             Err(first) => cutout_helper(svc, what, "person")
@@ -2638,6 +2203,19 @@ fn behind_engines(samples: &[Value], person: bool, subject: bool) -> Vec<(String
     if usable.is_empty() { order } else { usable }
 }
 
+/// The engines behind tries on a filmed clip: the clip's people scan (one small file, nothing
+/// decoded) and what this computer has say which.
+async fn engines_here(svc: &AgentService, file: &Path) -> Result<Vec<(String, String)>, String> {
+    let svc = svc.clone();
+    let (person, subject) = tokio::task::spawn_blocking(move || {
+        let here = |engine| cutout_helper(&svc, "cut_out", engine).is_ok();
+        (here("person"), here("subject"))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(behind_engines(&people_samples(file), person, subject))
+}
+
 /// Which engine behind used and why; with two passes, what the other one found and the time
 /// each took (the pass not kept is the time the second engine cost).
 fn behind_note(
@@ -2690,13 +2268,13 @@ fn behind_note(
     )
 }
 
-/// `cut_out` (`cutOut`): makes or reuses the cut-out file, then adds the copy layer.
 /// The top one of a clip's copies without its subject.
 fn background_of<'a>(scene: &'a kino_schema::Scene, clip: &str) -> Option<&'a str> {
     let of = |l: &&Layer| l.extra.get(BACKGROUND_OF).and_then(Value::as_str) == Some(clip);
     scene.layers.iter().rfind(of).map(|l| l.id.as_str())
 }
 
+/// `cut_out` (`cutOut`): makes or reuses the cut-out file, then adds the copy layer.
 pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Reached, String> {
     if op.get("engine").and_then(Value::as_str) == Some("color") {
         return crate::cutout_clear::apply(svc, doc, op).await;
@@ -2805,11 +2383,6 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
             "The clip is {file_w}x{file_h}; cut_out reads videos up to 1080p (no 4K decoding). Import a 1080p copy and cut that out."
         ));
     }
-    let asked = op
-        .get("engine")
-        .and_then(Value::as_str)
-        .unwrap_or("auto")
-        .to_string();
     // points pick among the subject engine's objects (`matteSlot`); time is file seconds of a clip.
     let pick = match op.get("points") {
         Some(points) => Some(Pick {
@@ -2825,26 +2398,6 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
             },
         }),
         None => None,
-    };
-    let asked = if pick.is_some() {
-        "subject".to_string()
-    } else {
-        asked
-    };
-    // behind with no engine or points of the agent's own: the clip's people scan (one small file,
-    // nothing decoded) and the engines on this computer order the engines to try.
-    let behind_auto = behind && op.get("engine").is_none() && pick.is_none();
-    let passes: Vec<(String, String)> = if behind_auto {
-        let svc_for_helper = svc.clone();
-        let (person, subject) = tokio::task::spawn_blocking(move || {
-            let here = |engine| cutout_helper(&svc_for_helper, "cut_out", engine).is_ok();
-            (here("person"), here("subject"))
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-        behind_engines(&people_samples(&file), person, subject)
-    } else {
-        vec![(asked, String::new())]
     };
 
     // grow, feather and a numeric openEdges are in the layer's own pixels; Vision's matte is at
@@ -2949,6 +2502,24 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
             }
             None => (first, end),
         });
+    let behind_auto = behind && op.get("engine").is_none() && pick.is_none();
+    let seconds = match (range, video) {
+        (Some((first, end)), _) => [first as f64 / job_fps, end as f64 / job_fps],
+        (None, true) => [0.0, clip_seconds],
+        (None, false) => [0.0, 0.0],
+    };
+    let footage = match op.get("engine").and_then(Value::as_str) {
+        None | Some("auto") => kind_of(svc, &file, size, seconds).await?,
+        Some(_) => Footage::Filmed,
+    };
+    let passes = match (op.get("engine").and_then(Value::as_str), &footage) {
+        (_, Footage::Drawn) => vec![("drawn".to_string(), "the clip is drawn".to_string())],
+        _ if behind_auto => engines_here(svc, &file).await?,
+        // Objects are picked among the subject engine's, which the drawn one starts from too.
+        (Some("drawn"), _) => vec![("drawn".into(), String::new())],
+        _ if pick.is_some() => vec![("subject".into(), String::new())],
+        (asked, _) => vec![(asked.unwrap_or("auto").to_string(), String::new())],
+    };
     // keep and drop, kept as [keep, place, the clip's frames [first, end) or null].
     let mut marks: Vec<Value> = Vec::new();
     for field in ["keep", "drop"] {
@@ -3351,6 +2922,12 @@ pub async fn apply(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     if let Some(said) = behind_note.filter(|said| !said.is_empty()) {
         note.push_str(&format!("; {said}"));
     }
+    if let Footage::Unknown(why) = &footage {
+        note.push_str(&format!(
+            "; this may be a drawing, which engine \"drawn\" cuts out cleaner, but it cannot run now: {}",
+            why.trim_end_matches('.')
+        ));
+    }
     let soft = facts["soft"].as_f64().unwrap_or(0.0);
     if engine == "person" && soft > PERSON_SOFT {
         note.push_str(&format!(
@@ -3595,10 +3172,8 @@ async fn cut(
     if settings["output"] == "background" {
         painter = match crate::local_models::ready(&clean_background::PAINTER, svc.config()).await {
             Ok(()) => Ok(svc.config().data_dir.clone()),
-            Err(NotYet::Fetching(mb)) => {
-                return Cut::Failed(format!(
-                    "Kino is fetching the model that paints what no frame shows ({mb} MB, once): send the same call again in a minute."
-                ));
+            Err(fetching @ NotYet::Fetching(_)) => {
+                return Cut::Failed(fetching.words("the model that paints what no frame shows"));
             }
             Err(NotYet::Off(why) | NotYet::Failed(why)) => match kept {
                 Some((facts, record)) => return Cut::Ready(facts, record.map(Box::new), true),
@@ -3606,6 +3181,13 @@ async fn cut(
             },
         };
     }
+    let drawn = match settings["engine"] == "drawn" {
+        true => match Models::ready(svc.config(), &helper).await {
+            Ok(models) => Some(models),
+            Err(not_yet) => return Cut::Failed(not_yet.words("its model for drawn figures")),
+        },
+        false => None,
+    };
     let number = |name: &str| settings[name].as_f64().unwrap_or(0.0);
     let points = |value: &Value| -> Vec<[f64; 2]> {
         serde_json::from_value(value.clone()).unwrap_or_default()
@@ -3627,11 +3209,8 @@ async fn cut(
             figure: (!cuts.is_empty() && settings["engine"] != "person")
                 .then(|| settings["figure"].as_u64().unwrap_or(0) as usize),
             cuts,
-            engine: if settings["engine"] == "person" {
-                "person"
-            } else {
-                "subject"
-            },
+            engine: vision_engine(settings),
+            drawn,
             output: Output::named(settings["output"].as_str()),
             grow: number("grow"),
             feather: number("feather"),
@@ -4089,9 +3668,23 @@ async fn make_kept(plan: Plan) -> Result<Outcome, String> {
         saved_path,
         key: _,
     } = plan;
-    let (engine, output, step) = (job.engine, job.output, job.step);
-    if check_drawn {
-        job.crisp = looks_drawn(&job.source).await;
+    let (output, step) = (job.output, job.step);
+    let (engine, credit) = match (&job.drawn, job.engine) {
+        (Some(_), _) => (
+            "drawn",
+            "Apple Vision VNGenerateForegroundInstanceMaskRequest (macOS), AnimeInstanceSegmentation RTMDet-Ins and refiner (MIT)",
+        ),
+        (None, "subject") => (
+            "subject",
+            "Apple Vision VNGenerateForegroundInstanceMaskRequest (macOS)",
+        ),
+        (None, _) => (
+            "person",
+            "Apple Vision VNGeneratePersonSegmentationRequest (macOS)",
+        ),
+    };
+    if check_drawn && job.drawn.is_none() {
+        job.crisp = holds_drawings(&job.source).await;
     }
     let work = svc
         .config()
@@ -4141,7 +3734,7 @@ async fn make_kept(plan: Plan) -> Result<Outcome, String> {
         "frames": made.frames, "empty": made.empty, "held": made.held, "blank": made.blank, "soft": made.soft,
         "fps": job.fps, "boxes": made.boxes.iter().map(|(i, b, s)| json!([i, b, s])).collect::<Vec<_>>(),
         "seconds": round(started.elapsed().as_secs_f64(), 1),
-        "credit": if engine == "subject" { "Apple Vision VNGenerateForegroundInstanceMaskRequest (macOS)" } else { "Apple Vision VNGeneratePersonSegmentationRequest (macOS)" },
+        "credit": credit,
     });
     if let Some(picked) = &made.picked {
         facts["picked"] = picked.clone();
@@ -4816,6 +4409,7 @@ mod tests {
             cuts: Vec::new(),
             figure: None,
             engine: "subject",
+            drawn: None,
             output: Output::Matte,
             grow: 0.0,
             feather: 0.0,

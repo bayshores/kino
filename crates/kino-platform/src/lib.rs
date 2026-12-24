@@ -17,6 +17,7 @@ pub mod live_picture;
 pub mod media_keys;
 pub mod notify;
 pub mod optical_flow;
+pub mod patch_flow;
 pub mod permissions;
 mod resources;
 pub mod script_host;

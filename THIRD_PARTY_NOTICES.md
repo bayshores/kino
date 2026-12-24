@@ -67,6 +67,12 @@ Mac app under `Contents/Resources/licenses/` and `Contents/Resources/fonts/`.
   [assets/licenses/perfect-freehand-LICENSE-MIT.txt](assets/licenses/perfect-freehand-LICENSE-MIT.txt).
 - **rough.js** (MIT, Copyright (c) 2019 Preet Shihn): hand-drawn hatch and sketch primitives.
   Full MIT notice in [assets/licenses/rough-js-LICENSE-MIT.txt](assets/licenses/rough-js-LICENSE-MIT.txt).
+- **OpenCV** (Apache-2.0, Copyright (c) the OpenCV authors, https://github.com/opencv/opencv): the
+  patch search of `modules/video/src/dis_flow.cpp`, rewritten in Rust and changed in
+  `crates/kino-platform/src/patch_flow.rs`. License text: `assets/voice/Apache-2.0.txt`.
+- **MMDetection** (Apache-2.0, Copyright 2018-2023 OpenMMLab, https://github.com/open-mmlab/mmdetection):
+  how the RTMDet-Ins head turns its numbers into shapes, rewritten in Rust and changed in
+  `crates/kino-agent/src/drawn_finder.rs`. License text: `assets/voice/Apache-2.0.txt`.
 
 ## Fonts
 
@@ -106,6 +112,11 @@ All bundled and built-in catalog fonts are licensed under the **SIL Open Font Li
 - **LAION-CLAP** (`clap-htsat-unfused`, weights Apache-2.0, original code CC0) and **SigLIP**
   (`google/siglip-base-patch16-224`, weights Apache-2.0): optional local embeddings (see
   [docs/bundled-tools.md](docs/bundled-tools.md)).
+- **AnimeInstanceSegmentation** by dreMaz (MIT,
+  https://huggingface.co/dreMaz/AnimeInstanceSegmentation) and **anime-segmentation** by SkyTNT
+  (Apache-2.0, https://github.com/SkyTNT/anime-segmentation), which its second model starts from:
+  the two models that cut out drawn characters, converted to Core ML by kino. Full MIT notice in
+  [assets/licenses/anime-instance-segmentation-LICENSE-MIT.txt](assets/licenses/anime-instance-segmentation-LICENSE-MIT.txt).
 
 ## Sound Library, Artwork, and Test Fixtures
 

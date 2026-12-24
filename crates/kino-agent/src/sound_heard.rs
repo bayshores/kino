@@ -181,6 +181,7 @@ pub(crate) const EAR: LocalModel = LocalModel {
     name: "the sound model",
     folder: "hf/Xenova/clap-htsat-unfused",
     setting: "KINO_MUSIC_DOWNLOAD",
+    library: true,
     files: &[(
         "onnx",
         WhisperModelSpec {

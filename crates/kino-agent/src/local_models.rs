@@ -1,7 +1,7 @@
-//! The models that run on this computer (what a sound is like, what a picture shows) and the ONNX
-//! Runtime library that runs them, fetched on first use into `<data>/models`. Every file is pinned
-//! by size and SHA-256. The library is unpacked from Microsoft's release archive; only it and its
-//! license are kept.
+//! The models that run on this computer (what a sound is like, what a picture shows, where a drawn
+//! figure is) and the ONNX Runtime library that runs most of them, fetched on first use into
+//! `<data>/models`. Every file is pinned by size and SHA-256. The library is unpacked from
+//! Microsoft's release archive; only it and its license are kept.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -37,8 +37,17 @@ pub(crate) struct LocalModel {
     pub folder: &'static str,
     /// The setting that turns its download off with 0.
     pub setting: &'static str,
+    /// ONNX Runtime runs it; else macOS does.
+    pub library: bool,
     /// Its files by folder.
     pub files: &'static [(&'static str, WhisperModelSpec<'static>)],
+}
+
+impl LocalModel {
+    /// The folder its files are in.
+    pub fn home(&self, data_dir: &Path) -> PathBuf {
+        data_dir.join("models").join(self.folder)
+    }
 }
 
 /// SigLIP in its small form (213 MB): the image model, which compares pictures with words.
@@ -46,6 +55,7 @@ pub(crate) const PICTURES: LocalModel = LocalModel {
     name: "the image model",
     folder: "hf/Xenova/siglip-base-patch16-224",
     setting: "KINO_LOOK_DOWNLOAD",
+    library: true,
     files: &[
         (
             "",
@@ -88,21 +98,38 @@ pub(crate) enum NotYet {
     Failed(String),
 }
 
+impl NotYet {
+    /// The words for an answer; `what` is the model being fetched ("its image model").
+    pub fn words(self, what: &str) -> String {
+        match self {
+            Self::Fetching(mb) => format!(
+                "Kino is fetching {what} ({mb} MB, once): send the same call again in a minute."
+            ),
+            Self::Off(why) | Self::Failed(why) => {
+                let mut letters = why.chars();
+                let first = letters.next().map(|c| c.to_uppercase().to_string());
+                format!("{}{}.", first.unwrap_or_default(), letters.as_str())
+            }
+        }
+    }
+}
+
 fn missing(model: &LocalModel, data_dir: &Path) -> Vec<(PathBuf, WhisperModelSpec<'static>)> {
-    let folder = data_dir.join("models").join(model.folder);
+    let folder = model.home(data_dir);
     (model.files.iter())
         .map(|(at, spec)| (folder.join(at), *spec))
         .filter(|(at, spec)| !at.join(spec.file).is_file())
         .collect()
 }
 
-fn library_here(data_dir: &Path) -> bool {
-    discover_onnx_dylib(&[data_dir.to_path_buf()]).is_some()
+/// Whether the library that runs a model is still to come.
+fn no_library(model: &LocalModel, data_dir: &Path) -> bool {
+    model.library && discover_onnx_dylib(&[data_dir.to_path_buf()]).is_none()
 }
 
 /// Whether a model and the library that runs it are on this computer.
 pub(crate) fn here(model: &LocalModel, data_dir: &Path) -> bool {
-    library_here(data_dir) && missing(model, data_dir).is_empty()
+    !no_library(model, data_dir) && missing(model, data_dir).is_empty()
 }
 
 /// Makes a model ready: fetches it and the library that runs it when they are not here. The call
@@ -125,7 +152,7 @@ pub(crate) async fn ready(
             };
         }
         let files = missing(model, data_dir);
-        let no_library = !library_here(data_dir);
+        let no_library = no_library(model, data_dir);
         let library = ONNX_RUNTIME.filter(|_| no_library);
         let bytes: u64 = files.iter().map(|(_, spec)| spec.bytes).sum::<u64>()
             + library.map_or(0, |release| release.bytes);
@@ -365,7 +392,8 @@ mod tests {
     #[tokio::test]
     async fn a_model_that_is_not_here_says_what_turns_it_on() {
         let config = ServiceConfig::new(std::env::temp_dir().join("kino-no-models"));
-        for model in [&crate::sound_heard::EAR, &PICTURES] {
+        let drawn = &crate::cutout_drawn::FIGURES;
+        for model in [&crate::sound_heard::EAR, &PICTURES, drawn] {
             let Err(NotYet::Off(why)) = ready(model, &config).await else {
                 panic!("a test never fetches");
             };

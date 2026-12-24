@@ -162,7 +162,7 @@
   "crates/kino-agent/src/crew.rs": 1500,
   "crates/kino-agent/src/critique.rs": 1700,
   "crates/kino-agent/src/cutout_matte.rs": 1500,
-  "crates/kino-agent/src/cutout_op.rs": 4800,
+  "crates/kino-agent/src/cutout_op.rs": 4400,
   "crates/kino-agent/src/deck_notes.rs": 1300,
   "crates/kino-agent/src/deck_variant.rs": 2200,
   "crates/kino-agent/src/edit.rs": 2500,
