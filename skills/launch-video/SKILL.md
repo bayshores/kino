@@ -88,10 +88,11 @@ skill's soundtrack reference). A song laid under a finished film never fits it:
 
 1. Search 3 or more styles that suit the project, with a clear beat, and `measure` 4 songs or more,
    each right after the search that found it: a project keeps 24, and unmeasured ones leave first.
-2. Take a stretch with the beat there from the first second and the drop on the moment the film is
-   about (`fit_music` with `payoff` and `drop`). The song's last hit comes while the name holds, then
-   rings out: send the edit on `check`'s `ending:` line. A song that stops in the middle of a bar
-   sounds like a mistake.
+2. Take one whose `cut:` line is clean, and `edit {ops:[{op:"fit_music", layer:"<song>", payoff:<s>,
+   plan:"phrases"}]}`: it starts on a phrase, plays whole bars untouched and rings out on its own last
+   chord, and the picture's timing follows it by itself. Give `payoff` the second the film is about.
+   Never start a song inside a bar, mute it for a pause, or fade it out. When no song cuts clean, take
+   one unbroken stretch and send the edit on `check`'s `ending:` line.
 3. The song follows the idea: its quiet part under the close look, its return on the payoff, more of
    it as more appears on screen.
 4. When a person can answer, let them hear 3 different ones (`notes {action:"ask"}` with a
