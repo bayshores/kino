@@ -127,3 +127,11 @@ People add and remove these models as **mods** in Settings > Mods, agents with
 - **LaMa** (`advimman/lama`, weights Apache-2.0) from `Carve/LaMa-ONNX` (208 MB), downloaded once on
   first use into `<data>/models/hf` to paint what no frame shows behind a subject
   (`cut_out {output:"background"}`). Set `KINO_PAINT_DOWNLOAD=0` to skip downloading.
+- **SCNet** large (code by starrytong, MIT; weights `SCNet XL IHF` by ZFTurbo, who confirmed MIT for
+  them in issues 245 and 254 of `ZFTurbo/Music-Source-Separation-Training`), converted to Core ML by
+  kino (110 MB, release `song-parts-1`), downloaded once on first use into
+  `<data>/models/kino/song-parts` to split a song into drums, bass, vocals and the rest (`stemMix`,
+  `detect_beats {part}`, lip sync to a song). `kino-cutout --run` runs it on the Mac's graphics chip;
+  other computers split the rough way. It was trained on MUSDB18-HQ, a set of songs for research;
+  whether that limits commercial use is an open question there. Set `KINO_STEMS_DOWNLOAD=0` to skip
+  downloading.

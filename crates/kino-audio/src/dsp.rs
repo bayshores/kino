@@ -1934,7 +1934,7 @@ impl AudioMixer {
         cache: &DecodedClipCache,
         config: MixerConfig,
     ) -> SceneMix {
-        Self::from_scene_with_stems(scene, find, |_| None, cache, config)
+        Self::from_scene_with_stems(scene, find, |_| Ok(None), cache, config)
     }
 
     /// Same as [`Self::from_scene`], additionally attaching optional pre-separated external stem
@@ -1942,7 +1942,7 @@ impl AudioMixer {
     pub fn from_scene_with_stems(
         scene: &Scene,
         find: impl Fn(&str) -> Option<PathBuf>,
-        find_stems: impl Fn(&Layer) -> Option<ExternalStemBuffers>,
+        find_stems: impl Fn(&Layer) -> Result<Option<ExternalStemBuffers>, String>,
         cache: &DecodedClipCache,
         config: MixerConfig,
     ) -> SceneMix {
@@ -1974,7 +1974,13 @@ impl AudioMixer {
             if sound.audio.left.is_empty() {
                 continue;
             }
-            let stems = find_stems(layer);
+            let stems = find_stems(layer).unwrap_or_else(|error| {
+                problems.push(format!(
+                    "\"{}\" could not be split into its parts, so stemMix does nothing: {error}",
+                    layer.name
+                ));
+                None
+            });
             for range in ranges {
                 let mut track = MixerTrack::from_layer_sound(
                     layer.clone(),

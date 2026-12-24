@@ -10,12 +10,13 @@ use crate::local_models::{self, LocalModel, PICTURES};
 use crate::types::{AgentError, ServiceConfig, ToolResponse};
 
 /// Every mod, in the order people see them.
-pub(crate) const MODELS: [&LocalModel; 5] = [
+pub(crate) const MODELS: [&LocalModel; 6] = [
     &crate::cutout_drawn::FIGURES,
     &crate::clean_background::PAINTER,
     &crate::depth_op::DEPTH,
     &PICTURES,
     &crate::sound_heard::EAR,
+    &crate::song_parts::SONG_PARTS,
 ];
 
 /// A mod and where it is now.

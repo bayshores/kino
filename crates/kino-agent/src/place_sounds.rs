@@ -58,8 +58,14 @@ const HELD_SKIP: [&str; 11] = [
     "the", "and", "for", "with", "from", "sound", "sounds", "effect", "effects", "sfx", "audio",
 ];
 
-/// The resolved op's note on the sounds it could not find; the edit moves it to the receipt.
-pub(crate) const LEFT_OUT: &str = "leftOut";
+/// A made-ready op's note for the caller, such as the sounds it could not find.
+pub(crate) const RECEIPT_NOTE: &str = "receiptNote";
+
+/// Takes that note out of the op; the edit puts it on the receipt.
+pub(crate) fn take_receipt_note(op: &mut Value) -> Option<String> {
+    let note = op.as_object_mut()?.remove(RECEIPT_NOTE)?;
+    note.as_str().map(str::to_string)
+}
 
 /// place_sounds sent with `at` (the agent's form) or `from:"dna"` is resolved here.
 pub(crate) fn needs_resolving(op: &Value) -> bool {
@@ -1325,7 +1331,7 @@ pub(crate) async fn resolve(
     let mut resolved = Map::new();
     if !missing.is_empty() {
         let text = left_out_text(run.library(), &scene.id, &missing);
-        resolved.insert(LEFT_OUT.into(), json!(text));
+        resolved.insert(RECEIPT_NOTE.into(), json!(text));
     }
     resolved.insert("type".into(), json!("place_sounds"));
     resolved.insert("sceneId".into(), json!(scene.id));

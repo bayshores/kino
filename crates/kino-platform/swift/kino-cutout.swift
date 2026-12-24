@@ -33,7 +33,9 @@
 // (crates/kino-agent/src/drawn_finder.rs and drawn_edges.rs). Each request on standard input is the
 // side as four bytes (little endian) and then as many pictures of side x side x 4 bytes as the
 // model takes at once. The answer is each output of the model, in the order of their names: its
-// size in bytes as four bytes, then its half floats. The model runs on the graphics chip.
+// size in bytes as four bytes, then its half floats. The model runs on the graphics chip. A model
+// that takes numbers instead of pictures (crates/kino-agent/src/song_parts.rs) gets just its
+// numbers in each request, as half floats; its input has one size.
 //
 // --track follows one object through the pictures with VNTrackObjectRequest (macOS 10.13 and
 // later). The box is where the object is on the first picture, as fractions of the picture from
@@ -67,7 +69,7 @@ import CoreVideo
 import Foundation
 import Vision
 
-let version = "9"
+let version = "10"
 
 func fail(_ message: String, code: Int32 = 1) -> Never {
     FileHandle.standardError.write(Data("kino-cutout: \(message)\n".utf8))
@@ -329,10 +331,36 @@ func openModel(_ path: String, on units: MLComputeUnits) -> MLModel {
 @available(macOS 14.0, *)
 func runModel(_ path: String) {
     let first = openModel(path, on: .cpuAndGPU)
-    guard let input = first.modelDescription.inputDescriptionsByName.first,
-          let shape = input.value.multiArrayConstraint?.shape.map(\.intValue), shape.count == 4, shape[3] == 4
-    else { fail("the model takes no pictures", code: 2) }
+    guard let input = first.modelDescription.inputDescriptionsByName.first, let takes = input.value.multiArrayConstraint
+    else { fail("the model takes no pictures and no numbers", code: 2) }
+    let shape = takes.shape.map(\.intValue)
     let outputs = first.modelDescription.outputDescriptionsByName.keys.sorted()
+    func send(_ count: Int) { withUnsafeBytes(of: UInt32(count).littleEndian) { writeExactly($0.bindMemory(to: UInt8.self).baseAddress!, 4) } }
+    func answer(_ model: MLModel, _ numbers: MLMultiArray) throws {
+        let answer = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: [input.key: MLFeatureValue(multiArray: numbers)]))
+        for name in outputs {
+            guard let map = answer.featureValue(for: name)?.multiArrayValue, map.dataType == .float16 else { fail("the model answered in another form") }
+            send(map.count * 2)
+            writeRows(map)
+        }
+        fflush(stdout)
+    }
+    guard shape.count == 4, shape[3] == 4 else {
+        guard takes.dataType == .float16 else { fail("the model takes no half floats", code: 2) }
+        var bytes = [UInt8](repeating: 0, count: shape.reduce(2, *))
+        while readExactly(&bytes, bytes.count) {
+            autoreleasepool {
+                do {
+                    let numbers = try MLMultiArray(shape: takes.shape, dataType: .float16)
+                    numbers.withUnsafeMutableBytes { to, _ in to.copyBytes(from: bytes) }
+                    try answer(first, numbers)
+                } catch {
+                    fail("the model could not read its numbers: \(error.localizedDescription)")
+                }
+            }
+        }
+        return
+    }
     // One copy per picture size: a copy that is given another size prepares itself again (0.1 s).
     var spare: MLModel? = first, models = [Int: MLModel]()
     // Every byte as a half float.
@@ -344,7 +372,6 @@ func runModel(_ path: String) {
             vImageConvert_PlanarFtoPlanar16F(&a, &b, 0)
         }
     }
-    func send(_ count: Int) { withUnsafeBytes(of: UInt32(count).littleEndian) { writeExactly($0.bindMemory(to: UInt8.self).baseAddress!, 4) } }
     var bytes = [UInt8](), head = [UInt8](repeating: 0, count: 4)
     while readExactly(&head, 4) {
         let side = head.reversed().reduce(0) { $0 << 8 | Int($1) }
@@ -361,13 +388,7 @@ func runModel(_ path: String) {
                     let to = to.bindMemory(to: UInt16.self)
                     for at in 0..<count { to[at] = halves[Int(bytes[at])] }
                 }
-                let answer = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: [input.key: MLFeatureValue(multiArray: pictures)]))
-                for name in outputs {
-                    guard let map = answer.featureValue(for: name)?.multiArrayValue, map.dataType == .float16 else { fail("the model answered in another form") }
-                    send(map.count * 2)
-                    writeRows(map)
-                }
-                fflush(stdout)
+                try answer(model, pictures)
             } catch {
                 fail("the model could not read a picture: \(error.localizedDescription)")
             }
@@ -431,7 +452,7 @@ func readExactly(_ buffer: UnsafeMutablePointer<UInt8>, _ count: Int) -> Bool {
         let got = fread(buffer + done, 1, count - done, stdin)
         if got == 0 {
             if done == 0 { return false }
-            fail("the input ended in the middle of a picture (\(done) of \(count) bytes)")
+            fail("the input ended in the middle of a request (\(done) of \(count) bytes)")
         }
         done += got
     }

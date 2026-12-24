@@ -17,6 +17,7 @@ This becomes 0.2.3.
 - Home shows the projects in one row, and moving tool cards while its prompt box is selected.
 - 3D objects (`.glb`, STL, OBJ), 3D scenes with camera flights, and motion that freezes while the camera moves on.
 - An agent can bring back a scene it deleted.
+- Songs are split into drums, bass, voice and the rest by a real model, on the computer: turn one part up, down or off, or let moves follow one part. It is a mod of 110 MB, for Macs; other computers split roughly, and the answer says so (#277).
 
 ### Changed
 - A near-black and silver look for the whole app, a timeline as wide as the window with a picture for each second, and the whole video in view also when paused.
