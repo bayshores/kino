@@ -62,6 +62,14 @@ async fn manage_keeps_folders_comments_trash_and_credits() {
             .expect("manage")
         }
     };
+    // Deleting a project is archive: the answer is that call, for the project it names.
+    let told = manage(json!({ "resource": "projects", "action": "delete" })).await;
+    let next = told.next.as_deref().unwrap_or_default();
+    assert_eq!(
+        next,
+        format!(r#"project {{"action":"archive","id":"{pid}"}}"#)
+    );
+    assert!(svc.store().get_project(&pid).await.expect("read").is_some());
     let folder = manage(json!({ "resource": "folders", "action": "create", "name": "Ads" })).await;
     let folder_id = folder.data["id"].as_str().expect("folder id").to_string();
     let moved =

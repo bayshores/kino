@@ -74,6 +74,20 @@ const FIELDS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// What agents do with a whole project: its action, the words they say for it, and the call.
+const CALLS: &[(&str, &str, &str)] = &[
+    (
+        "archive",
+        "delete, remove or trash a project: it can be restored",
+        r#"project {"action":"archive","id":"<id>"}"#,
+    ),
+    (
+        "restore",
+        "bring a deleted project back from the trash",
+        r#"project {"action":"manage","options":{"resource":"trash","action":"restore","id":"<id>"}}"#,
+    ),
+];
+
 /// One thing `library` has. `kind` is the topic that shows it by `name`.
 struct Entry {
     kind: &'static str,
@@ -179,6 +193,9 @@ fn entries() -> &'static [Entry] {
                 format!("{about}: properties:{{\"{name}\":{value}}}"),
             );
         }
+        for (name, about, call) in CALLS {
+            put("call", name, format!("{about}: {call}"));
+        }
         for op in all_known_ops() {
             let (fields, note) = op_rows().get(op).cloned().unwrap_or_default();
             let help = scene_op_help(op).unwrap_or_default();
@@ -262,7 +279,7 @@ fn best(asked: &[String], kind: Option<&str>) -> Vec<&'static Entry> {
         // a guide to read, and a rule is what `check` looks at, not a way to do it.
         scores[at] *= met[at] / asked.len() as f64;
         scores[at] *= match entry.kind {
-            "field" => 1.5,
+            "field" | "call" => 1.5,
             "rules" if kind.is_none() => 0.4,
             "guide" => 0.6,
             _ => 1.0,
@@ -347,7 +364,7 @@ pub(super) fn answer(search: &str, kind: Option<&str>) -> ToolResponse {
         });
     };
     let mut text = format!(
-        "Best matches for \"{search}\" (a field goes in update_layer's properties; read any other: library {{topic, name}}):"
+        "Best matches for \"{search}\" (a field goes in update_layer's properties, a call is sent as it is; read any other: library {{topic, name}}):"
     );
     for one in &data {
         let [topic, name, part] =
@@ -357,23 +374,26 @@ pub(super) fn answer(search: &str, kind: Option<&str>) -> ToolResponse {
             text.push_str(&format!(": {part}"));
         }
     }
-    let next = match FIELDS
-        .iter()
-        .find(|field| first.kind == "field" && field.0 == first.name)
-    {
-        Some((name, value, _)) => format!(
-            "edit {{\"ops\":[{{\"op\":\"update_layer\",\"layer\":\"<layer>\",\"properties\":{{\"{name}\":{value}}}}}]}}"
-        ),
-        None => format!(
-            "library {}",
-            json!({ "topic": first.kind, "name": first.name })
-        ),
-    };
     ToolResponse::ok(
         json!({ "topic": "search", "query": search, "found": data }),
         text,
     )
-    .with_next(next)
+    .with_next(next_call(first))
+}
+
+/// The call that uses or shows a match.
+fn next_call(entry: &Entry) -> String {
+    let listed = |list: &'static [(&str, &str, &str)]| list.iter().find(|one| one.0 == entry.name);
+    match entry.kind {
+        "field" => listed(FIELDS).map(|(name, value, _)| {
+            format!(
+                "edit {{\"ops\":[{{\"op\":\"update_layer\",\"layer\":\"<layer>\",\"properties\":{{\"{name}\":{value}}}}}]}}"
+            )
+        }),
+        "call" => listed(CALLS).map(|(_, _, call)| (*call).to_string()),
+        _ => None,
+    }
+    .unwrap_or_else(|| format!("library {}", json!({ "topic": entry.kind, "name": entry.name })))
 }
 
 #[cfg(test)]
@@ -403,6 +423,14 @@ mod tests {
             "{}",
             next("fade text in")
         );
+        for search in [
+            "delete a project",
+            "delete a project trash",
+            "remove project",
+        ] {
+            let found = next(search);
+            assert!(found.contains(r#""action":"archive""#), "{search}: {found}");
+        }
         let ops = answer("font for all titles", Some("op"));
         assert!(ops.text.contains("- op set_font"), "{}", ops.text);
         assert!(!ops.text.contains("- guide"), "{}", ops.text);
@@ -445,6 +473,16 @@ mod tests {
         for (name, text) in GUIDES {
             let guide = topic_guide(Some(name)).expect("a guide");
             assert_eq!(guide.text, text.trim_end(), "{name}");
+        }
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/kino/references");
+        for file in std::fs::read_dir(folder).expect("the guides") {
+            let path = file.expect("a file").path();
+            let name = path.file_stem().expect("a name").to_string_lossy();
+            // The fields are what `op` answers, one op at a time.
+            if name != "fields" {
+                let guide = topic_guide(Some(&name)).expect("a guide");
+                assert_eq!(guide.data["name"], json!(name));
+            }
         }
         for (name, _) in TRANSITIONS {
             let one = topic_transitions(name).expect("a transition");
