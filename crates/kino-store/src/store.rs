@@ -40,6 +40,7 @@ use crate::lock::run_root_serialized;
 use crate::media::{MediaProjectRef, document_media_ids};
 use crate::perf::{OwnCounters, PerfCounters, global_perf_counters};
 
+mod names;
 mod requests;
 pub use requests::*;
 
