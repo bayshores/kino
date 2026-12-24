@@ -1452,8 +1452,14 @@ fn not_downloaded(
     take: Option<&str>,
     others: &[String],
 ) -> ToolResponse {
+    if why == crate::ref_fetch::BOT_CHECK {
+        return youtube_waits(id);
+    }
     let saved = saved_refs(state).saved;
-    let failed = |id: &str| read_record(data_dir, id).is_some_and(|r| r.no_strips.is_some());
+    let failed = |id: &str| {
+        let why = read_record(data_dir, id).and_then(|record| record.no_strips);
+        why.is_some_and(|why| why != crate::ref_fetch::BOT_CHECK)
+    };
     let another = (state.extra.get("refSearches").and_then(Value::as_array))
         .into_iter()
         .flatten()
@@ -1484,6 +1490,22 @@ fn not_downloaded(
         ),
     )
     .with_next(call_text("library", input))
+}
+
+/// The refusal of a save while YouTube asks for its bot check: every download waits, so another
+/// result of the search would be refused too.
+fn youtube_waits(id: &str) -> ToolResponse {
+    ToolResponse::error(
+        "bot_check",
+        format!(
+            "{id} was not saved: YouTube asked for a bot check, so kino pauses YouTube downloads for 15 minutes (no cookies are ever sent), and another result would be refused too. A video file on this computer works now: library {{topic:\"inspire\", name:\"save /full/path.mp4\", take}}. Without one, save this again in 15 minutes, or go on without references and say so in your last message."
+        ),
+    )
+    .with_next(call_text(
+        "edit",
+        json!({ "ops": [{ "op": "waive_check", "code": REFERENCE_WAIVER, "target": "*",
+            "reason": "YouTube refuses the reference downloads for now" }] }),
+    ))
 }
 
 /// One save or unsave. `others` are the references the same call saves too: choosing several of a
@@ -3227,6 +3249,29 @@ pub(crate) async fn reference_gate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Another YouTube result is no way on while every YouTube download waits.
+    #[test]
+    fn a_bot_check_names_a_file_or_going_on_without_references() {
+        let state: AgentState = serde_json::from_value(
+            json!({ "version": 1, "refSearches": [{ "kind": "videos", "ids": ["yt:sample00002"] }] }),
+        )
+        .expect("state");
+        let dir = std::env::temp_dir();
+        let say = |why| not_downloaded(&dir, &state, "yt:sample00001", why, None, &[]);
+        let next = |answer: &ToolResponse| answer.next.clone().unwrap_or_default();
+        let gone = say("it is private");
+        assert!(next(&gone).contains("save yt:sample00002"), "{gone:?}");
+        let paused = say(crate::ref_fetch::BOT_CHECK);
+        assert!(!paused.ok && paused.text.contains("15 minutes"));
+        assert!(
+            paused.text.contains("save /full/path.mp4"),
+            "{}",
+            paused.text
+        );
+        assert!(next(&paused).contains("waive_check"), "{paused:?}");
+        assert!(!format!("{} {}", paused.text, next(&paused)).contains("sample00002"));
+    }
 
     #[test]
     fn strip_moments_join_close_ones_and_keep_kinds() {

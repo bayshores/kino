@@ -33,11 +33,11 @@ pub const MAX_CODE: usize = 24_000;
 /// How many settings one program declares.
 pub const MAX_PARAMS: usize = 32;
 /// How many other layers one program reads.
-pub const MAX_INPUTS: usize = 8;
+pub const MAX_INPUTS: usize = kino_schema::limits::MAX_PROGRAM_INPUTS;
 /// How many lists of numbers (`//! data`) one program reads.
 pub const MAX_DATA: usize = 4;
 /// How many 3D objects (`//! model`) one program reads.
-pub const MAX_MODELS: usize = 4;
+pub const MAX_MODELS: usize = kino_schema::limits::MAX_PROGRAM_MODELS;
 /// The effect inputs that hold a transition's shots: `from_shot` (`from_shot_2`, ...) are the layers
 /// that leave, `to_shot_2`, ... the ones that arrive beside the layer the effect is on.
 pub const FROM_SHOT: &str = "from_shot";

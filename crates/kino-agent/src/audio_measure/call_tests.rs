@@ -84,6 +84,9 @@ async fn hear_media_measures_a_real_waveform_tempo_and_beats() {
     .unwrap();
     assert_eq!(
         (song["version"].clone(), song["vocals"].clone()),
-        (json!(7), json!("none"))
+        (
+            json!(kino_audio_plan::song_shape::SONG_SHAPE_VERSION),
+            json!("none")
+        )
     );
 }

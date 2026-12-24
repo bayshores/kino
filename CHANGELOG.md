@@ -30,6 +30,8 @@ This becomes 0.2.3.
 - Messages sent while an agent works are never lost, Stop works while Antigravity starts, and Cancel stops only its own video's export.
 - Moving a shot moves its clips with it, and Redo keeps newer work.
 - A picture or clip drawn larger than 4096 pixels on one side keeps its shape. It came out cropped and stretched (#303).
+- A song whose bass swells before the drop has its drop marked where the beat is full, not on a soft kick a bar or two earlier. A GPU program reads 8 other layers, as its guide says; the project refused more than 4 (#306).
+- Answers that led an agent nowhere: a reference save during YouTube's bot check names a local file or going on without it, a song search says which earlier songs left the full list, and `check` and `waive_check` take a rule under the name the other one uses (#306).
 
 ### Removed
 - Share links that change a video. A share link is for watching or commenting; an edit link made earlier now opens as a comment link. The three routes only edit links used are gone: saving a project, applying ops and uploading media (#249).

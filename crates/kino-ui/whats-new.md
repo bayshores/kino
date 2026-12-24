@@ -36,6 +36,7 @@ A note you send while the team works reaches every agent right away.
 - What's new is a small card with pictures.
 - Say yes to an agent right in Claude Code.
 - Agents line things up with what is already there.
+- Cuts land on the drop when the bass swells first.
 - Your agent can film a Mac app by itself.
 - Watch kino film, and change the site as it goes.
 - Click the box on Home to see moving tool cards.

@@ -1645,3 +1645,27 @@ fn a_document_keeps_lists_of_rows_and_a_followed_object_reads_like_one() {
         assert!(refused.contains(says), "{refused}");
     }
 }
+
+/// The document takes as many layers for one program as the program engine reads.
+#[test]
+fn a_program_reads_eight_other_layers_and_no_more() {
+    let with = |count: usize| {
+        let inputs: std::collections::BTreeMap<String, String> = (0..count)
+            .map(|i| (format!("in{i}"), format!("layer-{i}")))
+            .collect();
+        parse_document_value(json!({
+            "version": 6, "id": "d", "name": "d",
+            "scenes": [{
+                "id": "main", "name": "main", "width": 640, "height": 360, "duration": 2,
+                "background": "#000000",
+                "layers": [{"id": "a", "type": "rectangle", "name": "a", "width": 9, "height": 9,
+                    "animations": [{"id": "p", "name": "p", "kind": "effect", "effect": "program", "start": 0, "duration": 2, "to": {},
+                        "code": "fn paint(uv: vec2f) -> vec4f { return vec4f(uv, 0.0, 1.0); }",
+                        "inputs": inputs}]}]
+            }]
+        }))
+    };
+    with(8).expect("eight layers");
+    let refused = with(9).unwrap_err().to_string();
+    assert!(refused.contains("at most 8 other layers"), "{refused}");
+}
