@@ -685,6 +685,7 @@ fn motion_path_auto_orient_pin_last_and_inactive_box_styles() {
             [2.0, 210.0, 110.0, 200.0, 200.0, 1.0],
         ],
         surface: None,
+        camera: None,
         fill: None,
         extra: BTreeMap::new(),
     });

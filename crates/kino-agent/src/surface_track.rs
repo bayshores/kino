@@ -68,7 +68,7 @@ pub(crate) fn small_size(width: u32, height: u32) -> (usize, usize) {
     (even(width), even(height))
 }
 
-fn decode(
+pub(crate) fn decode(
     source: &Path,
     start: f64,
     frames: usize,

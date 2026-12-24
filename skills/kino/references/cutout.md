@@ -114,6 +114,24 @@ A piece of an app screenshot (a tile, a logo, a settings row) keeps the app's ba
 {"op":"pin","layer":"label","to":"road","offset":[0,40]}
 ```
 
+### Stand a layer or a 3D model in the shot
+
+`track` with `camera:true` finds how the real camera moved, so things can stand anywhere in the filmed place, not only on one surface. It takes nothing else: no spot, no second. Then `pin` with `spot` [x, y], in % of the source frame (`look {mode:"source"}` shows a grid).
+
+```json
+{"op":"track","layer":"walk","camera":true,"name":"street"}
+{"op":"pin","layer":"label","to":"street","spot":[62,81]}
+```
+
+- The layer stands with its foot on the spot, upright, as big as it is there and then. `lies:true` lays it on the ground or wall at that spot. `offset` and its own moves run along it. `at` is the second of the scene in which you read the spot (default: when the clip starts).
+- **A 3D model:** pin a script layer as big as the scene. It keeps its place and gets `frame.camera`: in its draw function `camera.projectionMatrix.fromArray(frame.camera)`, with the three.js camera left at 0. Your 0 is the spot, x right, y up, z toward the viewer, in scene pixels, so a model 300 high looks 300 px tall there ([script-3d](script-3d.md)).
+- **Which one:** something that moves by itself: `point`. One flat thing the layer is part of: `surface` or `corners`. Several layers in one place, something upright, or 3D: `camera`.
+- The receipt says how far off the camera is. Under 1 px is good. It refuses a camera that only turns, a cut or a zoom, and says what to do: split the layer and track the calmer part, or use `surface`.
+- Up is found from the ground or floor in the shot, also when the camera looks down at it by up to 50 degrees. Filmed from straight above, things lean: use `lies:true` there.
+- Several 3D things in one place: draw them in one script layer. More than three script layers at once make a render slow.
+- Pick the foot on something with detail (gravel, a crack, an edge). Look at the first, middle and last second. Whoever walks in front needs their `cut_out` above the layer.
+- Up to 30 s, one or two seconds of work for a second of film. Tracked again under its name, its pins are placed again.
+
 ## Steady shaky footage
 
 `stabilize` steadies a handheld or walking clip on this Mac (Apple Vision measures the camera motion on the background, with people left out; files up to 1080p; a few seconds per second of 1080p). The camera path is smoothed over `smooth` seconds (default 1; more is steadier, less keeps quick moves) and one fixed `zoom` crops the whole clip so no edge shows: the least that works, at most 1.15, unless you give it. The layer then plays the steadied copy, sound unchanged. The receipt gives `src`, `zoom` and `jerk` {before, after} {mean, worst} (background frame-to-frame jerk, px at 1080p). If the copy's worst jerk is higher than the file's, the layer keeps its file and the receipt says `kept:"original"`. Stabilize before `track`, so the track follows the steady picture.

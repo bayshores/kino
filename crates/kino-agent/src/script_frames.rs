@@ -54,6 +54,8 @@ pub(crate) struct ScriptLayer {
     scene_duration: f64,
     /// Model and Rive inputs: key, file, and the file's size and modified time.
     files: Vec<(String, PathBuf, u64, Option<SystemTime>)>,
+    /// The layer itself when it stands in a filmed place: its camera changes from frame to frame.
+    filmed: Option<Layer>,
     /// Why it cannot be drawn here, said instead of drawing.
     refused: Option<String>,
 }
@@ -116,6 +118,9 @@ impl ScriptLayer {
             hidden: kino_anim::evaluate::hidden_ranges(&layer.animations, scene.duration),
             scene_duration: scene.duration,
             files,
+            filmed: (layer.pin.as_ref())
+                .is_some_and(|p| p.camera.is_some())
+                .then(|| layer.clone()),
             refused,
         }
     }
@@ -165,7 +170,12 @@ pub(crate) fn draw(
         limit_ms: None,
         reply,
     };
-    host_thread(0)?
+    let lane = {
+        static LANES: Mutex<Lanes> = Mutex::new(Lanes([(0, 0); HOSTS]));
+        let mut lanes = LANES.lock().unwrap_or_else(PoisonError::into_inner);
+        lanes.pick(mount_key)
+    };
+    host_thread(lane)?
         .send(job)
         .map_err(|_| "the script host stopped".to_string())?;
     let drawn = answer
@@ -393,14 +403,19 @@ fn frame_for(layer: &ScriptLayer, ask: &ScriptFrameAsk<'_>) -> Value {
         };
         values.insert(key.to_string(), value);
     }
-    json!({
+    let mut frame = json!({
         "time": time,
         "duration": duration,
         "progress": progress,
         "values": values,
         "width": ask.width,
         "height": ask.height,
-    })
+    });
+    let filmed = layer.filmed.as_ref();
+    if let Some(camera) = filmed.and_then(|l| crate::camera_track::script_camera(l, ask.time)) {
+        frame["camera"] = json!(camera);
+    }
+    frame
 }
 
 /// The visible stretch of the scene that holds `time`: Hide and Show operations split the scene.
@@ -513,8 +528,26 @@ struct Job {
     reply: SyncSender<Result<DrawFrameResult, String>>,
 }
 
-/// How many script hosts run at most, each its own process. Layers are drawn by the first.
+/// How many script hosts run at most, each its own process with one script loaded.
 pub(crate) const HOSTS: usize = 3;
+/// A host is started afresh after loading this many scripts: a web page never gives back all the
+/// memory of a 3D scene it has dropped, and macOS ends a page that holds too much.
+const MOST_MOUNTS: usize = 24;
+
+/// Which host draws which layer: the script it holds and when it was last used. A layer keeps
+/// its host, so two 3D layers in one scene are not loaded again for every frame.
+struct Lanes([(u64, u64); HOSTS]);
+
+impl Lanes {
+    fn pick(&mut self, mount_key: u64) -> usize {
+        let now = self.0.iter().map(|lane| lane.1).max().unwrap_or(0) + 1;
+        let is_held = |lane: &(u64, u64)| lane.0 == mount_key && lane.1 > 0;
+        let held = self.0.iter().position(is_held);
+        let lane = held.unwrap_or_else(|| (0..HOSTS).min_by_key(|k| self.0[*k].1).unwrap_or(0));
+        self.0[lane] = (mount_key, now);
+        lane
+    }
+}
 
 /// The thread that talks to a script host, started on first use. An error when this kino has no
 /// `kino-script-host`.
@@ -564,6 +597,7 @@ fn serve(jobs: &mpsc::Receiver<Job>, config: ScriptHostConfig) {
     // The last script that would not mount, and why: said again without loading it each frame.
     let mut refused: Option<(u64, String)> = None;
     let mut running = false;
+    let mut mounts = 0;
     loop {
         let job = match jobs.recv_timeout(IDLE_CLOSE) {
             Ok(job) => job,
@@ -593,6 +627,11 @@ fn serve(jobs: &mpsc::Receiver<Job>, config: ScriptHostConfig) {
                 let Some(spec) = request.take() else {
                     break;
                 };
+                if mounts == MOST_MOUNTS {
+                    let _ = runtime.block_on(host.shutdown());
+                    mounts = 0;
+                }
+                mounts += 1;
                 let made = match spec.request() {
                     Ok(mut made) => {
                         made.setup_ms = job.limit_ms;
@@ -640,6 +679,7 @@ fn draw_request(frame: &Value, time: f64) -> DrawFrameRequest {
     if let Some(progress) = number("progress") {
         draw.progress = progress;
     }
+    draw.camera = frame.get("camera").cloned();
     draw
 }
 
@@ -685,6 +725,9 @@ mod tests {
         assert_eq!(frame["time"], json!(1.0));
         assert_eq!(frame["duration"], json!(4.0));
         assert_eq!(frame["progress"], json!(0.25));
+        assert_eq!(draw_request(&frame, 1.0).camera, None);
+        let filmed = json!({ "camera": [1.0, 2.0] });
+        assert_eq!(draw_request(&filmed, 1.0).camera, Some(json!([1.0, 2.0])));
         assert_eq!(frame["values"]["speed"], json!(2));
         assert_eq!(
             frame["values"]["tint"]["css"],
@@ -696,6 +739,19 @@ mod tests {
             json!({"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0, "css": "rgb(255 255 255 / 1)"})
         );
         assert_eq!(color_value("#0f08")["css"], json!("rgb(0 255 0 / 0.533)"));
+    }
+
+    #[test]
+    fn layers_of_one_scene_keep_their_own_host() {
+        let mut lanes = Lanes([(0, 0); HOSTS]);
+        let frame = |lanes: &mut Lanes, keys: &[u64]| -> Vec<usize> {
+            keys.iter().map(|key| lanes.pick(*key)).collect()
+        };
+        let first = frame(&mut lanes, &[7, 8, 9]);
+        assert_eq!(first, [0, 1, 2]);
+        assert_eq!(frame(&mut lanes, &[7, 8, 9]), first);
+        // A fourth takes the host used longest ago.
+        assert_eq!(frame(&mut lanes, &[10, 8]), [0, 1]);
     }
 
     #[test]

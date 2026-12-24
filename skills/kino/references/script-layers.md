@@ -25,7 +25,8 @@ export default function setup(layer) {           // runs once; may be async
 
 - `layer`: `{canvas, width, height, pixelRatio, name}`. The canvas has
   `round(width * pixelRatio)` by `round(height * pixelRatio)` pixels.
-- `frame`: `{time, duration, progress, values, width, height, pixelRatio}`. `time` is seconds
+- `frame`: `{time, duration, progress, values, width, height, pixelRatio}`, and `camera` on a layer
+  pinned in a filmed place ([cutout](cutout.md)). `time` is seconds
   since the layer showed, `duration` how long it shows, `progress` is `time / duration` (0 to 1).
 - With a 2D context the canvas is cleared and scaled by `pixelRatio` before every draw: draw one
   whole frame in layer pixels. With WebGL the canvas is only sized.

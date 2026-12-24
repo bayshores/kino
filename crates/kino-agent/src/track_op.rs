@@ -26,8 +26,9 @@ use kino_schema::{Document, Layer, LayerPin, Scene, SceneTrack};
 use serde_json::{Value, json};
 
 use crate::AgentService;
+use crate::camera_track::{self, Filmed, Place};
 use crate::file_cache::{cache_key, file_stamp, prune};
-use crate::numbers::round;
+pub(crate) use crate::numbers::round;
 use crate::reach_ops::Reached;
 use crate::surface_track::{self, Followed, Pick};
 
@@ -49,10 +50,10 @@ const MAX_CACHED_TRACKS: usize = 200;
 pub fn help(op_type: &str) -> Option<&'static str> {
     Some(match op_type {
         "track" => {
-            "track {layer, at, point | box | surface | corners, name?}: follows an object through a video layer on this computer (Apple Vision, no download): point [x, y] or box [x, y, w, h] in % of the source frame where it is at file second at (look {mode:\"source\"} shows the frame); runs forward and back through the part of the file the layer plays and keeps the path on the scene as a track named name (default \"<layer> track\"); the receipt gives frames, confidence and where it fell under 0.5. Files up to 2048 px, 60 s a track. surface [x, y] is one spot on flat ground, a wall or a road (depth gives its lean), corners [[x, y] x4] the corners of a sign, screen, door or page, top left first and clockwise: these follow the flat surface itself in perspective, 30 s a track, and what is pinned to them lies on it."
+            "track {layer, at, point | box | surface | corners | camera:true, name?}: follows an object through a video layer on this computer (Apple Vision, no download): point [x, y] or box [x, y, w, h] in % of the source frame where it is at file second at (look {mode:\"source\"} shows the frame); runs forward and back through the part of the file the layer plays and keeps the path on the scene as a track named name (default \"<layer> track\"); the receipt gives frames, confidence and where it fell under 0.5. Files up to 2048 px, 60 s a track. surface [x, y] is one spot on flat ground, a wall or a road (depth gives its lean), corners [[x, y] x4] the corners of a sign, screen, door or page, top left first and clockwise: these follow the flat surface itself in perspective, 30 s a track, and what is pinned to them lies on it. camera:true needs nothing else: it finds how the real camera moved, so that layers and 3D models can stand anywhere in the filmed place, 30 s a track; the camera must travel, not only turn."
         }
         "pin" => {
-            "pin {layer, to, offset?, scale?, fill?}: the layer follows the track named to: its center on the track's center plus offset [dx, dy] (scene pixels), growing with the object when scale is true; frames under 0.5 confidence hold the last good place (check track_lost names them); to null lets go. On a surface track the layer is painted on the surface: its size, offset, rotation and moves are measured along it, and fill:true stretches it to the track's corners."
+            "pin {layer, to, offset?, scale?, fill?, spot?, at?, lies?}: the layer follows the track named to: its center on the track's center plus offset [dx, dy] (scene pixels), growing with the object when scale is true; frames under 0.5 confidence hold the last good place (check track_lost names them); to null lets go. On a surface track the layer is painted on the surface: its size, offset, rotation and moves are measured along it, and fill:true stretches it to the track's corners. On a camera track, spot [x, y] (% of the source frame, at scene second at) is where the layer stands, foot on the spot, as big as it is there and then; lies:true lays it on the ground or wall there; a script layer stays where it is and draws with frame.camera, whose 0 is the spot."
         }
         "stabilize" => crate::stabilize_op::help(),
         "cut_out" => crate::cutout_op::help(),
@@ -166,6 +167,7 @@ fn pin_of(track: &SceneTrack, offset: [f64; 2], scale: bool, fill: Option<[f64; 
         base,
         path: hold_low_frames(&track.samples),
         surface: (track.surface.as_ref()).map(|rows| hold_low_rows(&track.samples, rows)),
+        camera: None,
         fill,
         extra: Default::default(),
     }
@@ -234,7 +236,7 @@ pub fn pin(doc: &Document, op: &Value) -> Result<Reached, String> {
         };
         return Err(format!("No track \"{to}\" in this scene{tail}."));
     };
-    let layer = &mut scene.layers[index];
+    let layer = &scene.layers[index];
     if track.layer_id.as_deref() == Some(layer.id.as_str()) {
         return Err("A layer cannot be pinned to a track of itself.".into());
     }
@@ -244,6 +246,18 @@ pub fn pin(doc: &Document, op: &Value) -> Result<Reached, String> {
             label(layer)
         ));
     }
+    if track.camera.is_some() {
+        let place = Place::asked(op, track)?;
+        let layer = scene.layers[index].clone();
+        let pin = camera_track::pin_in_room(scene, track, &layer, place, offset)?;
+        scene.layers[index].pin = Some(pin);
+        let note = camera_track::stands(&layer, &to, place);
+        return Ok(Reached {
+            document: next,
+            notes: vec![note],
+        });
+    }
+    let layer = &mut scene.layers[index];
     let fill = match (op.get("fill") == Some(&json!(true)), track.page) {
         (false, _) => None,
         (true, Some(page)) => Some(page),
@@ -323,7 +337,12 @@ pub(crate) fn subject_on_scene(
 
 /// Where the layer's picture is drawn on the scene at time `t`: takes shares of the picture (0 to
 /// 1 both ways) to scene pixels.
-fn picture_on_scene(scene: &Scene, layer: &Layer, t: f64, source: (f64, f64)) -> Option<Affine2D> {
+pub(crate) fn picture_on_scene(
+    scene: &Scene,
+    layer: &Layer,
+    t: f64,
+    source: (f64, f64),
+) -> Option<Affine2D> {
     let ctx = EvalContext::layer_default();
     let eval = |l: &Layer| evaluate_layer(l, t, &ctx).unwrap_or_else(|_| l.clone());
     let at = eval(layer);
@@ -855,6 +874,7 @@ fn keep_surface(
         samples: samples.clone(),
         surface: Some(surface),
         page: followed.shape.map(|_| page.map(|v| round(v, 1))),
+        camera: None,
         extra: [("atScene".to_string(), json!(at_scene))].into(),
     };
     let pinned = keep_track(scene, track)?;
@@ -894,6 +914,51 @@ fn keep_surface(
     })
 }
 
+/// Places a solved camera on the scene and keeps it as a track.
+fn keep_camera(
+    mut document: Document,
+    op: &Value,
+    index: usize,
+    source: (f64, f64),
+    range: kino_anim::playback::MediaPlaybackRange,
+    film: &Filmed,
+) -> Result<Reached, String> {
+    let scene = scene_of(&mut document, op)?;
+    let layer = scene.layers[index].clone();
+    let source_at = |t: f64| media_frame_state(&layer, t).source_time;
+    let count = ((range.end - range.start) * film.fps).floor() as usize + 1;
+    let times: Vec<f64> = (0..count.min(MAX_PIN_SAMPLES))
+        .map(|i| round(range.start + i as f64 / film.fps, 4))
+        .collect();
+    let room = camera_track::room(film, scene, &layer, source, &times, &source_at)
+        .ok_or_else(|| format!("\"{}\" has no size on the scene.", label(&layer)))?;
+    let whole = [0.0, 0.0, 100.0, 100.0];
+    let samples = times.iter().filter_map(|t| {
+        let [x0, y0, x1, y1] = subject_on_scene(scene, &layer, *t, whole, source)?;
+        Some([*t, (x0 + x1) / 2.0, (y0 + y1) / 2.0, x1 - x0, y1 - y0, 1.0])
+    });
+    let track = SceneTrack {
+        name: track_name(op, &layer),
+        layer_id: Some(layer.id.clone()),
+        src: Some(layer.src.clone()),
+        at: None,
+        samples: samples.collect(),
+        surface: None,
+        page: None,
+        camera: Some(room),
+        extra: [("picture".to_string(), json!([source.0, source.1]))].into(),
+    };
+    let mut note = camera_track::told(&track.name, film, times.len());
+    let pinned = keep_track(scene, track)?;
+    if !pinned.is_empty() {
+        note.push_str(&format!("; {} placed again", pinned.join(", ")));
+    }
+    Ok(Reached {
+        document,
+        notes: vec![note],
+    })
+}
+
 fn track_name(op: &Value, layer: &Layer) -> String {
     op.get("name")
         .and_then(Value::as_str)
@@ -913,12 +978,18 @@ fn keep_track(scene: &mut Scene, track: SceneTrack) -> Result<Vec<String>, Strin
         ));
     }
     let mut pinned = Vec::new();
-    for item in scene.layers.iter_mut() {
-        if let Some(old) = item.pin.as_ref().filter(|p| p.track == track.name) {
-            let fill = old.fill.and(track.page);
-            item.pin = Some(pin_of(&track, old.offset, old.scale, fill));
-            pinned.push(format!("\"{}\"", label(item)));
-        }
+    for index in 0..scene.layers.len() {
+        let item = &scene.layers[index];
+        let Some(old) = item.pin.as_ref().filter(|p| p.track == track.name) else {
+            continue;
+        };
+        let place = Place::kept(old).filter(|_| track.camera.is_some());
+        let pin = match place {
+            Some(place) => camera_track::pin_in_room(scene, &track, item, place, old.offset)?,
+            None => pin_of(&track, old.offset, old.scale, old.fill.and(track.page)),
+        };
+        pinned.push(format!("\"{}\"", label(item)));
+        scene.layers[index].pin = Some(pin);
     }
     tracks.push(track);
     scene.tracks = Some(tracks);
@@ -938,14 +1009,15 @@ pub async fn track(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
             layer.layer_type.as_str()
         ));
     }
-    let at = op
-        .get("at")
-        .and_then(Value::as_f64)
+    let room = op.get("camera") == Some(&json!(true));
+    let given = op.get("at").and_then(Value::as_f64);
+    let at = given
         .filter(|v| v.is_finite())
+        .or(room.then_some(f64::NAN))
         .ok_or("track needs at: the second of the file where the object is.")?;
     let spots = surface_spots(op)?;
     let rect = match (number_list(op, "box", 4), number_list(op, "point", 2)) {
-        _ if spots.is_some() => [0.0, 0.0, 100.0, 100.0],
+        _ if spots.is_some() || room => [0.0, 0.0, 100.0, 100.0],
         (Some(b), _) if b[2] > 0.0 && b[3] > 0.0 => [b[0], b[1], b[2], b[3]],
         (None, Some(p)) => {
             let x = (p[0] - POINT_BOX / 2.0).max(0.0);
@@ -992,7 +1064,7 @@ pub async fn track(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
     let ends = [source_at(range.start), source_at(range.end)];
     let from = ends[0].min(ends[1]).max(0.0);
     let to = ends[0].max(ends[1]);
-    if !(at >= from - 0.05 && at <= to + 0.05) {
+    if !room && !(at >= from - 0.05 && at <= to + 0.05) {
         return Err(format!(
             "at is a second of the file; \"{}\" plays file seconds {} to {} in this scene, so at must be in that range.",
             label(&layer),
@@ -1001,6 +1073,11 @@ pub async fn track(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         ));
     }
     let source = (f64::from(width), f64::from(height));
+    if room {
+        let video = (width, height, probed.2);
+        let film = camera_track::film_file(file, video, [from, to.max(from + 0.05)]).await?;
+        return keep_camera(next, op, index, source, range, &film);
+    }
     if let Some(spots) = spots {
         let end = to.max(from + 0.05);
         let video = (width, height, probed.2);
@@ -1075,6 +1152,7 @@ pub async fn track(svc: &AgentService, doc: &Document, op: &Value) -> Result<Rea
         samples: samples.clone(),
         surface: None,
         page: None,
+        camera: None,
         extra,
     };
     let pinned = keep_track(scene, track)?;

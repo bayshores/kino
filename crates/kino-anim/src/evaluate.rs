@@ -978,6 +978,10 @@ pub fn apply_pin(evaluated: &mut Layer, saved_layer: &Layer, t: f64) {
     let Some(at) = path_at(&pin.path, t) else {
         return;
     };
+    // A script layer in a filmed place stays where it is and draws with that camera.
+    if pin.camera.is_some() {
+        return;
+    }
     let [dx, dy] = pin.offset;
     if let Some(rows) = &pin.surface {
         lay_on_pinned_surface(evaluated, saved_layer, rows, t);

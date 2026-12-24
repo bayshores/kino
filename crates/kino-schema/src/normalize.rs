@@ -1597,7 +1597,7 @@ fn validate_pin_value(value: &Value, path: &str) -> Result<(), SchemaError> {
     }
     validate_track_samples(obj.get("path"), &format!("{path}.path"))?;
     validate_surface(obj.get("surface"), obj.get("path"), path)?;
-    Ok(())
+    validate_camera(obj.get("camera"), obj.get("path"), path)
 }
 
 fn validate_track_samples(value: Option<&Value>, path: &str) -> Result<(), SchemaError> {
@@ -1620,6 +1620,23 @@ fn validate_track_samples(value: Option<&Value>, path: &str) -> Result<(), Schem
         }
     }
     Ok(())
+}
+
+/// A solved camera has one row of twelve numbers a sample.
+fn validate_camera(
+    rows: Option<&Value>,
+    samples: Option<&Value>,
+    path: &str,
+) -> Result<(), SchemaError> {
+    let rows = rows.filter(|v| !v.is_null()).and_then(Value::as_array);
+    let count = samples.and_then(Value::as_array).map(Vec::len);
+    if rows.is_none_or(|rows| Some(rows.len()) == count) {
+        return Ok(());
+    }
+    Err(SchemaError::validation(
+        format!("{path}.camera"),
+        "must be one row of twelve numbers a sample",
+    ))
 }
 
 /// A followed surface has one row of eight numbers a sample.
@@ -1680,6 +1697,8 @@ fn normalize_scene_tracks(scene: &mut Map<String, Value>, path: &str) -> Result<
         }
         validate_track_samples(obj.get("samples"), &format!("{label}.samples"))?;
         validate_surface(obj.get("surface"), obj.get("samples"), &label)?;
+        let rows = obj.get("camera").and_then(|camera| camera.get("rows"));
+        validate_camera(rows, obj.get("samples"), &label)?;
     }
     Ok(())
 }
