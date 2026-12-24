@@ -77,7 +77,7 @@ impl HelperKind {
     pub fn expected_version(self) -> &'static str {
         match self {
             Self::Recorder => "1",
-            Self::Cutout => "6",
+            Self::Cutout => "8",
             Self::Measure => "7",
             Self::Frames => "1",
             Self::Voice => "1",
