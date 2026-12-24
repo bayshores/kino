@@ -8,12 +8,13 @@
 use std::collections::HashMap;
 
 use kino_anim::media_playback_range;
+use kino_audio_plan::common::is_effect;
 use kino_audio_plan::mix::{
     CUES_READ, MixWindow, SongEndingGrid, cue_rise, cue_rise_text, ending_text, kept_lines_of,
     presence_text, quiet_share, quiet_text, short_name, song_ending_readout, song_presence,
 };
 use kino_audio_plan::music::{
-    RING_MIN, end_on_hit_ops, hit_after_silence, hits_around, hits_text, holds_text, ringing_hit,
+    ECHO_MIN, end_on_hit_ops, hit_after_silence, hits_around, hits_text, holds_text, ringing_hit,
     song_event_grid, song_plays,
 };
 use kino_audio_plan::peaks::{MixPeaks, PeakWindow};
@@ -166,7 +167,7 @@ pub(crate) fn mix_readout_for(
             .as_ref()
             .map(|events| hits_around(events, scene.duration, plays_to, 3))
             .unwrap_or_default();
-        let rung = ringing_hit(layer, &hits, scene.duration);
+        let rung = ringing_hit(layer, scene);
         // A stop, a silence and one last hit is an ending of its own: nothing to change.
         let songs: Vec<&Layer> = scene
             .layers
@@ -175,6 +176,7 @@ pub(crate) fn mix_readout_for(
                 other.id == layer.id
                     || (other.layer_type == LayerType::Audio
                         && other.visible
+                        && !is_effect(other)
                         && (other.src == layer.src || other.role == Some(LayerRole::Music)))
             })
             .collect();
@@ -186,7 +188,7 @@ pub(crate) fn mix_readout_for(
             && last_hit.is_none()
             && hits
                 .first()
-                .is_some_and(|hit| hit.at + RING_MIN > scene.duration + 0.005)
+                .is_some_and(|hit| hit.at + ECHO_MIN > scene.duration + 0.005)
         {
             for picture in &scene.layers {
                 if picture.layer_type != LayerType::Video
@@ -204,18 +206,19 @@ pub(crate) fn mix_readout_for(
             (Some(hit), None) => Some(end_on_hit_ops(scene, layer, hit, layer.volume, &seams)),
             _ => None,
         };
-        let how = match (rung, &call) {
-            (Some(rung), _) => format!("; {name} rings from the hit at {} s to the end", rung.at),
-            (None, Some(call)) => format!(
-                "; end on {} (rings to {} s, fit_music's ring){}: edit {{ops:{}}}",
+        let how = match &call {
+            Some(call) => format!(
+                "; end on {} (an echo of it rings to {} s){}: edit {{ops:{}}}",
                 hits[0].at,
                 call.end,
                 holds_text(&call.holds),
                 call.ops_text()
             ),
-            _ => String::new(),
+            None => String::new(),
         };
-        let near = if let Some((stop, hit)) = last_hit.filter(|_| rung.is_none()) {
+        let near = if let Some(hit) = rung {
+            format!("; {name} rings from the hit at {hit} s to the end")
+        } else if let Some((stop, hit)) = last_hit {
             format!("; the song stops at {stop} s and one last hit plays from {hit} s")
         } else if hits.is_empty() {
             String::new()
@@ -252,5 +255,98 @@ pub(crate) fn mix_readout_for(
         } else {
             format!("; {quiet}")
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kino_audio::{
+        AudioMixer, DecodedClipCache, MixerConfig, StereoAudio, WavSampleFormat, write_wav_file,
+    };
+    use kino_audio_plan::music::HitAround;
+    use kino_quality::{CheckContext, CheckOptions, SpeechEntry};
+
+    use super::*;
+
+    #[test]
+    fn a_song_ended_on_a_hit_is_still_heard_a_second_later() {
+        // A loud steady song, ended by the `ending:` line's edit on a hit at 2 s.
+        let root = std::env::temp_dir().join(format!("kino-ring-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("song.wav");
+        let tone: Vec<f32> = (0..48_000 * 4)
+            .map(|i| (i as f32 * 0.0576).sin() * 0.5)
+            .collect();
+        let sound = StereoAudio::new(tone.clone(), tone, 48_000, 48_000, 2);
+        write_wav_file(&file, &sound, WavSampleFormat::Pcm16).unwrap();
+        let mut doc = kino_schema::create_document();
+        doc.scenes[0].duration = 2.5;
+        let mut song = kino_schema::create_layer(LayerType::Audio);
+        (song.name, song.src) = ("Song".into(), "/api/media/song.wav".into());
+        (song.media_duration, song.media_source_duration) = (2.5, 4.0);
+        song.role = Some(LayerRole::Music);
+        doc.scenes[0].layers = vec![song.clone()];
+        let hit = HitAround {
+            at: 2.0,
+            weight: 1.0,
+            line: None,
+            strongest: true,
+        };
+        let edit = end_on_hit_ops(&doc.scenes[0], &song, &hit, 1.0, &HashMap::new());
+        let ops: Vec<serde_json::Value> = serde_json::from_str(&edit.ops_text()).unwrap();
+        let mut names = crate::refs::RefResolver::new(&doc, &Default::default());
+        let scene_id = &doc.scenes[0].id;
+        let ops = crate::translate::translate_operations(&doc, &mut names, scene_id, &ops).unwrap();
+        let context = kino_ops::OperationContext::default();
+        let done = kino_ops::apply_operations(&doc, &ops.operations, &context).unwrap();
+        let scene = &done.document.scenes[0];
+
+        let cache = DecodedClipCache::default();
+        let config = MixerConfig {
+            limiter_enabled: false,
+            ..MixerConfig::default()
+        };
+        let mut mix = AudioMixer::from_scene(scene, |_| Some(file.clone()), &cache, config);
+        let heard = mix.mixer.render_all(scene.duration);
+        let level = |at: f64| {
+            let from = (at * 48_000.0) as usize;
+            let part = &heard.left[from..from + 4_800];
+            20.0 * (part.iter().map(|v| v * v).sum::<f32>() / 4_800.0)
+                .sqrt()
+                .log10()
+        };
+        assert!(
+            level(3.0) > -45.0,
+            "a second after the hit: {} dB",
+            level(3.0)
+        );
+        assert!(level(3.0) < level(2.4) - 6.0, "it rings, then falls");
+
+        // It is known as an ending, and no rule reads the echo as a song that stops.
+        assert_eq!(ringing_hit(&scene.layers[0], scene), Some(2.0));
+        let entry = |layer: &Layer| SpeechEntry {
+            layer_id: layer.id.clone(),
+            src: layer.src.clone(),
+            music: true,
+            transcript: None,
+            missing: None,
+            loudness: None,
+            levels: None,
+            change: None,
+        };
+        let context = CheckContext {
+            speech: scene.layers.iter().map(entry).collect(),
+            ..CheckContext::default()
+        };
+        let rules = ["music_hard_stop", "end_on_fade"]
+            .map(String::from)
+            .to_vec();
+        let options = CheckOptions {
+            codes: Some(rules),
+            ..CheckOptions::data_only()
+        };
+        let report = kino_quality::check_scene(&done.document, scene, &options, &context).unwrap();
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

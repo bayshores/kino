@@ -544,9 +544,25 @@ fn mix_levels_ducking_and_readout_compute_accurate_lufs_and_envelopes() {
 }
 
 #[test]
+fn hits_around_ranks_the_strongest_hit_that_moves_the_end_least() {
+    // Two bar lines about as strong: ringing out from the later one would add 2.9 s of picture.
+    let first = |early: f64| {
+        let grid = serde_json::json!({
+            "onsets": [{ "at": 25.13, "weight": 0.99 }, { "at": 23.2, "weight": early },
+                { "at": 24.65, "weight": 1.0 }],
+            "bars": [{ "at": 23.2, "kind": "bar" }, { "at": 25.13, "kind": "bar" }]
+        });
+        let grid: crate::music::SongEventGrid = serde_json::from_value(grid).unwrap();
+        crate::music::hits_around(&grid, 24.0, 100.0, 3)[0].at
+    };
+    assert_eq!(first(0.94), 23.2);
+    assert_eq!(first(0.55), 25.13, "a weak hit does not win by being near");
+}
+
+#[test]
 fn end_on_hit_ops_rings_a_late_hit_and_holds_the_shot_at_its_seam() {
-    // A hit 0.3 s after a 10 s end: the end moves to 10.6 s, the song plays on to it, the shot
-    // plays on only to its file's next shot change and holds that frame (`endOnHitOps`).
+    // A hit 0.3 s after a 10 s end: the song plays on to it and stops, its echo rings to a new
+    // end at 12.1 s, the shot plays on only to its file's next shot change and holds that frame.
     let (mut doc, _) = make_doc_with_scene(10.0);
     let mut song = make_audio_layer("song", "Song", "media:song", 0.0, 10.0);
     let mut shot = make_video_layer("shot", "Shot", "media:shot", 0.0, 10.0);
@@ -560,14 +576,18 @@ fn end_on_hit_ops_rings_a_late_hit_and_holds_the_shot_at_its_seam() {
     };
     let seams = HashMap::from([("shot".to_string(), vec![5.0, 12.2])]);
     let call = crate::music::end_on_hit_ops(&doc.scenes[0], &song, &hit, 1.0, &seams);
-    assert_eq!(call.end, 10.6);
+    assert_eq!(call.end, 12.1);
     assert_eq!(
         call.ops_text(),
         concat!(
-            r#"[{"op":"update_scene","sceneId":"s1","properties":{"duration":10.6}},"#,
+            r#"[{"op":"update_scene","sceneId":"s1","properties":{"duration":12.1}},"#,
             r#"{"op":"update_layer","layer":"Song","properties":{"mediaDuration":10.6}},"#,
             r#"{"op":"update_layer","layer":"shot","properties":{"mediaDuration":10.166,"mediaFreeze":"both"}},"#,
             r#"{"op":"add_animation","layer":"Song","animation":{"kind":"out","name":"Ring","start":10.34,"duration":0.26,"easing":"quart-out","from":{"volume":1},"to":{"volume":0}}},"#,
+            r#"{"op":"add_layer","sceneId":"s1","layerType":"audio","properties":{"id":"song-ring-10300-s1","#,
+            r#""name":"Song rings","role":"sfx","src":"media:song","mediaStart":10.28,"mediaOffset":10.28,"#,
+            r#""mediaDuration":0.24,"volume":1.0,"audioFx":{"reverb":{"mix":1,"decayS":1.8,"damping":0.45,"#,
+            r#""preDelayMs":0,"tailS":1.58}}}},"#,
             r#"{"op":"set_cues","cues":[{"name":"song-ring-1","time":10.3}]}]"#
         )
     );

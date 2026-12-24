@@ -27,6 +27,7 @@ This becomes 0.2.3.
 
 ### Fixed
 - The app icon picked in Settings stays in the Dock when kino is closed, and Finder and Spotlight show it too (#261).
+- A song ended on a hit rings out: the edit `check` gives for the ending adds an echo of that hit, where it used to fade in a quarter of a second (#305).
 - Messages sent while an agent works are never lost, Stop works while Antigravity starts, and Cancel stops only its own video's export.
 - Moving a shot moves its clips with it, and Redo keeps newer work.
 - A picture or clip drawn larger than 4096 pixels on one side keeps its shape. It came out cropped and stretched (#303).

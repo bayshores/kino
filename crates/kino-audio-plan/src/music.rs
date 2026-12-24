@@ -51,6 +51,18 @@ const RING_NAME: &str = "Ring";
 pub const RING_MIN: f64 = 0.3;
 pub const RING_MAX: f64 = 1.2;
 pub const RING_EASE: &str = "quart-out";
+/// How long the echo of a song's last hit is heard, and how far after the hit the video ends.
+pub const ECHO_MIN: f64 = 1.8;
+const ECHO_MAX: f64 = 1.95;
+/// The piece of the song that echoes: from just before the hit, this long.
+const ECHO_LEAD: f64 = 0.02;
+const ECHO_PIECE: f64 = 0.24;
+/// An echo alone reads quieter than the hit it follows.
+const ECHO_LIFT: f64 = 1.2;
+/// What each second the video's end has to move takes off a hit's weight when hits are ranked.
+const END_MOVE_COST: f64 = 0.1;
+/// The id a ring's echo starts with; the hit's time in ms and the scene follow.
+const ECHO_ID: &str = "song-ring-";
 
 // Music map constants
 const ENERGY_RANGE: f64 = 24.0;
@@ -2479,7 +2491,7 @@ pub fn apply_fit_music(
         .unwrap_or(0);
     document.scenes[scene_idx]
         .layers
-        .retain(|l| !old_ids.contains(&l.id));
+        .retain(|l| !old_ids.contains(&l.id) && !(l.id.starts_with(ECHO_ID) && l.src == head.src));
     let at = insert_at.min(document.scenes[scene_idx].layers.len());
     for (i, layer_item) in made.into_iter().enumerate() {
         document.scenes[scene_idx].layers.insert(at + i, layer_item);
@@ -2669,7 +2681,7 @@ pub fn apply_fit_music(
                 .unwrap_or_default();
             if let Some(ref r) = c.ring {
                 format!(
-                    "the song's hit at {} s (song {} s, {}) rings {} s to the end{there}",
+                    "the song's hit at {} s (song {} s, {}) fades {} s to the end (check's ending: line has the edit that lets it echo){there}",
                     r.at,
                     song_at(r.at),
                     r.kind,
@@ -2700,7 +2712,7 @@ pub fn apply_fit_music(
             let group_len = GROUP_BARS as f64 * grid.bar;
             let groups = ((heard + grid.beat / 2.0) / group_len).floor() as usize;
             let then = if let Some(r) = plan.close.as_ref().and_then(|c| c.ring.as_ref()) {
-                format!("then its last hit rings {} s", r.tail)
+                format!("then its last hit fades {} s", r.tail)
             } else if p0.fade_out > 0.0 {
                 format!("then {} s to fade", round3(p0.fade_out))
             } else {
@@ -3811,7 +3823,13 @@ fn line_at_grid(grid: &SongEventGrid, at: f64) -> Option<String> {
         .map(|b| format!("{} line", b.kind))
 }
 
-/// Strong onsets within `HIT_SPAN` s of `end`.
+/// Where a video that ends at `end` ends instead when its song rings out from `hit`.
+fn ring_end(hit: f64, end: f64) -> f64 {
+    round2((hit + ECHO_MAX).min((hit + ECHO_MIN).max(end)))
+}
+
+/// Strong onsets within `HIT_SPAN` s of `end`: phrase lines first, then bar lines, and in each the
+/// strongest that moves the end least.
 pub fn hits_around(grid: &SongEventGrid, end: f64, plays_to: f64, count: usize) -> Vec<HitAround> {
     let near: Vec<&SongEventOnset> = grid
         .onsets
@@ -3844,29 +3862,31 @@ pub fn hits_around(grid: &SongEventGrid, end: f64, plays_to: f64, count: usize) 
             strongest: (o.weight - top).abs() < 1e-12,
         })
         .collect();
+    let worth = |h: &HitAround| h.weight - END_MOVE_COST * (ring_end(h.at, end) - end).abs();
     hits.sort_by(|a, b| {
         rank(a)
             .cmp(&rank(b))
-            .then_with(|| b.weight.total_cmp(&a.weight))
+            .then_with(|| worth(b).total_cmp(&worth(a)))
             .then_with(|| (a.at - end).abs().total_cmp(&(b.at - end).abs()))
     });
     hits.truncate(count);
     hits
 }
 
-/// Returns the hit in `hits` that `song` already rings from to `duration` (`ringingHit`).
-pub fn ringing_hit<'a>(
-    song: &Layer,
-    hits: &'a [HitAround],
-    duration: f64,
-) -> Option<&'a HitAround> {
-    hits.iter().find(|hit| {
-        song.animations.iter().any(|a| {
-            a.name() == RING_NAME
-                && (a.start() - hit.at - RING_HOLD).abs() <= 0.01
-                && (a.start() + anim_duration(a) - duration).abs() <= 0.01
-        })
-    })
+/// The echo [`end_on_hit_ops`] gave `song`'s last hit.
+fn ring_echo<'a>(scene: &'a Scene, song: &Layer) -> Option<&'a Layer> {
+    (scene.layers.iter()).find(|l| l.id.starts_with(ECHO_ID) && l.src == song.src)
+}
+
+/// The scene second of the hit that `song` already rings from to the end.
+pub fn ringing_hit(song: &Layer, scene: &Scene) -> Option<f64> {
+    let ring = song.animations.iter().find(|a| a.name() == RING_NAME)?;
+    let hit = round2(ring.start() - RING_HOLD);
+    let echo = ring_echo(scene, song)?;
+    let after = scene.duration - hit;
+    ((echo.media_start + ECHO_LEAD - hit).abs() <= 0.02
+        && (ECHO_MIN - 0.02..=ECHO_MAX + 0.02).contains(&after))
+    .then_some(hit)
 }
 
 /// Whether the song ends the way kino's own ops end it: fit_music's fade, or the ring of
@@ -3996,10 +4016,10 @@ fn loudest_level(song: &Layer) -> f64 {
     if loudest > 0.02 { loudest } else { 1.0 }
 }
 
-/// The ending on `hit`: the song's hit rings to the end (fit_music's
-/// ring), the end clamped to RING_MIN to RING_MAX after the hit; the pictures that end with the
-/// video play on to a later end, a video only up to its file's next shot change (`seams`: each
-/// video's saved shot starts, file seconds); the song's Volume moves past the hit go.
+/// The ending on `hit`: the song stops right after it and an echo of the hit alone rings to the
+/// end, ECHO_MIN to ECHO_MAX after the hit; the pictures that end with the video play on to a
+/// later end, a video only up to its file's next shot change (`seams`: each video's saved shot
+/// starts, file seconds); the song's Volume moves past the hit go.
 pub fn end_on_hit_ops(
     scene: &Scene,
     song: &Layer,
@@ -4007,14 +4027,15 @@ pub fn end_on_hit_ops(
     volume: f64,
     seams: &HashMap<String, Vec<f64>>,
 ) -> EndOnHit {
-    if ringing_hit(song, std::slice::from_ref(hit), scene.duration).is_some() {
+    if ringing_hit(song, scene).is_some_and(|at| (at - hit.at).abs() <= 0.01) {
         return EndOnHit {
             end: scene.duration,
             ops: Vec::new(),
             holds: Vec::new(),
         };
     }
-    let end = round2((hit.at + RING_MAX).min((hit.at + RING_MIN).max(scene.duration)));
+    let end = ring_end(hit.at, scene.duration);
+    let stop = hit.at + RING_MIN;
     let layer = json_text(display_name(song));
     let mut ops = Vec::new();
     let mut holds = Vec::new();
@@ -4024,10 +4045,10 @@ pub fn end_on_hit_ops(
             json_text(&scene.id)
         ));
     }
-    if song.media_duration > 0.0 && song.media_start + song.media_duration < end - 0.005 {
+    if song.media_duration <= 0.0 || (song.media_start + song.media_duration - stop).abs() > 0.005 {
         ops.push(format!(
             r#"{{"op":"update_layer","layer":{layer},"properties":{{"mediaDuration":{}}}}}"#,
-            round3(end - song.media_start)
+            round3(stop - song.media_start)
         ));
     }
     if end > scene.duration + 0.005 {
@@ -4142,7 +4163,39 @@ pub fn end_on_hit_ops(
     ops.push(format!(
         r#"{{"op":"add_animation","layer":{layer},"animation":{{"kind":"out","name":"{RING_NAME}","start":{},"duration":{},"easing":"{RING_EASE}","from":{{"volume":{from}}},"to":{{"volume":0}}}}}}"#,
         round3(hit.at + RING_HOLD),
-        round3(end - hit.at - RING_HOLD)
+        round3(RING_MIN - RING_HOLD)
+    ));
+    if let Some(old) = ring_echo(scene, song) {
+        ops.push(format!(
+            r#"{{"op":"delete_layer","layer":{}}}"#,
+            json_text(&old.id)
+        ));
+    }
+    let start = round3((hit.at - ECHO_LEAD).max(song.media_start));
+    // The song as it plays on to the hit, when the hit comes after its old end.
+    let mut longer = song.clone();
+    longer.media_duration = longer.media_duration.max(stop - longer.media_start);
+    let mut echo = json!({
+        "id": format!("{ECHO_ID}{}-{}", (hit.at * 1000.0).round(), scene.id),
+        "name": format!("{} rings", display_name(song)),
+        "role": "sfx",
+        "src": song.src,
+        "mediaStart": start,
+        "mediaOffset": round3(media_sound_time(&longer, start)),
+        "mediaDuration": ECHO_PIECE,
+        "volume": round3((from * ECHO_LIFT).min(1.0)),
+        "audioFx": { "reverb": { "mix": 1, "decayS": 1.8, "damping": 0.45, "preDelayMs": 0,
+            "tailS": round3(end - start - ECHO_PIECE) } },
+    });
+    if let Some(speed) = song.media_speed {
+        echo["mediaSpeed"] = json!(speed);
+    }
+    if let Some(pitch) = song.media_pitch {
+        echo["mediaPitch"] = json!(pitch);
+    }
+    ops.push(format!(
+        r#"{{"op":"add_layer","sceneId":{},"layerType":"audio","properties":{echo}}}"#,
+        json_text(&scene.id)
     ));
     ops.push(format!(
         r#"{{"op":"set_cues","cues":[{{"name":"song-ring-1","time":{}}}]}}"#,
@@ -4915,6 +4968,7 @@ pub fn is_move_layer(layer: &Layer) -> bool {
         "song-reverse-",
         "song-tapestop-",
         "song-echo-",
+        ECHO_ID,
     ] {
         if let Some(rest) = id.strip_prefix(prefix)
             && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
