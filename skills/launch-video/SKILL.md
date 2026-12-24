@@ -87,8 +87,9 @@ its beats decide when things happen (the kino skill's soundtrack reference):
 
 1. Search 3 or more styles that suit the project, with a clear beat, and `measure` 4 songs or more.
 2. Take a stretch with the beat there from the first second and the drop on the moment the film is
-   about (`fit_music` with `payoff` and `drop`). Its last hit comes while the name holds and rings
-   out: `check` prints that edit on its `ending:` line. A song that stops in the middle of a bar
+   about (`fit_music` with `payoff` and `drop`). A marked drop can be a bar or two early: take the
+   time where the level and the bass jump. The song's last hit comes while the name holds, then
+   rings out: send the edit on `check`'s `ending:` line. A song that stops in the middle of a bar
    sounds like a mistake.
 3. When a person can answer, let them hear 3 different ones (`notes {action:"ask"}` with a
    `{song:"<id>"}` in each option, in the kino skill's stops reference) and build with their pick.
@@ -104,7 +105,8 @@ Credit every file you imported first (`{op:"credit"}`, in the kino skill's works
 credits file is written with the video. `check {fix:"auto"}` and read what it moved, then
 `look {mode:"review"}`. Look at the frames as a stranger who has never heard of the project, and fix
 what they would not understand. Then `render {action:"start", quality:"final", out:"<folder>",
-wait:true}`.
+wait:true}`. Look at the finished file too, at 5 moments or more: it is what people get, and
+`look` shows the project, not the file.
 
 kino stops for the person at the storyboard and later (the kino skill's stops reference). Only when
 the task says nobody can answer, use `read_as:"no_person"` as written there.
