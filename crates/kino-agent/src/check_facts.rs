@@ -17,7 +17,7 @@ use kino_quality::{
     AskItem, BurnedTextData, BurnedWordFrame, BurnedWordLine, CheckContext, ClipDamage,
     ClipFlicker, ClipLineSpec, DeckSpec, HouseMemoryEntry, HouseMoment, LengthSpec, MediaHolds,
     MediaSize, ReferenceFingerprint, ReferenceHeard, ReferenceSpec, SavedLineSpec, SeenRefMoment,
-    SongBandHits, SoundFile, SourceShotSpan, StyleContext, TECHNIQUES,
+    SongBandHits, SoundFile, SourceShotSpan, StyleContext, TECHNIQUES, Unread,
 };
 use kino_render_gpu::shot_detect::{DetectedShot, HoldPattern};
 use kino_schema::{BoardShot, Document, LayerType, Scene};
@@ -83,7 +83,7 @@ pub struct CheckFacts {
     pub media_holds: BTreeMap<String, MediaHolds>,
     /// Where each clip flashes by itself, and why nobody knows that of a clip.
     pub clip_flicker: BTreeMap<String, ClipFlicker>,
-    pub unread_clips: BTreeMap<String, String>,
+    pub unread_clips: BTreeMap<String, Unread>,
     pub media_damage: BTreeMap<String, ClipDamage>,
     pub burned_text: BTreeMap<String, BurnedTextData>,
     pub source_shots: BTreeMap<String, Vec<SourceShotSpan>>,

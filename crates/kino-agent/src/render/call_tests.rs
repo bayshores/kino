@@ -501,14 +501,14 @@ async fn a_clip_that_flashes_by_itself_holds_the_final_render() {
     let large = json!({ "project": pid, "ops": [{ "op": "update_layer", "layer": "party",
         "properties": { "width": 320, "height": 180 } }] });
     assert!(edit_call(&svc, large).await.ok);
-    let note = format!("Not checked for flashing: \"party\" ({why})");
+    let note = "I didn't check for flashing in the clip \"party\", because it's too long.";
     let all = json!({ "project": pid });
     let found = (svc.call(ToolVerb::Check, all, caller.clone()).await).expect("check");
     let found = found.text;
     assert!(
-        found.contains(&note) && !found.contains("E flashing"),
+        found.contains(note) && !found.contains("E flashing"),
         "{found}"
     );
     let done = (svc.call(ToolVerb::Render, render, caller).await).expect("render");
-    assert!(done.ok && done.text.contains(&note), "{}", done.text);
+    assert!(done.ok && done.text.contains(note), "{}", done.text);
 }

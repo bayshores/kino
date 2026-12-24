@@ -241,7 +241,7 @@ fn shots_line(record: &MediaRecord) -> String {
 /// original's createShotFinder shares one run per file).
 pub(crate) static SHOT_JOB: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// The start of the error a video too long to search gives.
-const TOO_LONG: &str = "too long to look for shots in";
+pub(crate) const TOO_LONG: &str = "too long to look for shots in";
 
 /// What kino keeps of a failed search (firstErrorLine): the first line, 200 characters at most.
 fn first_error_line(error: &str) -> String {

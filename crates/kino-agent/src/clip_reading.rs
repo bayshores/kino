@@ -4,61 +4,56 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
-use kino_quality::{ClipFlicker, Severity};
+use kino_quality::{ClipFlicker, Severity, Unread};
 use kino_schema::{Document, LayerType, Scene};
 use kino_store::MediaRecord;
 use serde_json::Value;
 
 use crate::AgentService;
 use crate::check_facts::CheckFacts;
-use crate::library_media::{SHOT_JOB, fails_again, scan};
+use crate::library_media::{SHOT_JOB, TOO_LONG, fails_again, scan};
 use crate::review::exceeds_shot_decode_limit;
 
 /// A check starts no other clip after this long: the next one goes on.
 pub(crate) const CHECK_READS: Duration = Duration::from_secs(40);
 
-/// What is known of where a clip flashes by itself.
-enum Flicker {
-    Known(ClipFlicker),
-    /// It can be read now.
-    NotYet,
-    /// It cannot be read, and why.
-    Never(String),
-}
-
-fn flicker_of(record: &MediaRecord) -> Flicker {
+/// Where a clip flashes by itself, or why nobody knows.
+fn flicker_of(record: &MediaRecord) -> Result<ClipFlicker, Unread> {
     let kept = (record.extra.get("flicker"))
         .and_then(|kept| serde_json::from_value::<ClipFlicker>(kept.clone()).ok());
     if let Some(kept) = kept.filter(|kept| kept.version >= ClipFlicker::VERSION) {
-        return Flicker::Known(kept);
+        return Ok(kept);
     }
     let failed = record.extra.get("shotsError").and_then(Value::as_str);
     if let Some(why) = failed.filter(|why| !why.is_empty() && fails_again(why)) {
-        return Flicker::Never(why.to_string());
+        return Err(if why.starts_with(TOO_LONG) {
+            Unread::TooLong
+        } else {
+            Unread::Broken
+        });
     }
     let side = |name: &str| record.extra.get(name).and_then(Value::as_f64);
     match (side("width"), side("height")) {
         (Some(width), Some(height)) if exceeds_shot_decode_limit(width, height) => {
-            Flicker::Never("larger than 1080p".to_string())
+            Err(Unread::TooLarge)
         }
-        _ => Flicker::NotYet,
+        _ => Err(Unread::NotYet),
     }
 }
 
 /// Adds what is known of the video `src` to the facts of a check.
 pub(crate) fn add_flicker(src: &str, record: &MediaRecord, facts: &mut CheckFacts) {
-    let why = match flicker_of(record) {
-        Flicker::Known(flicker) => {
+    match flicker_of(record) {
+        Ok(flicker) => {
             facts.clip_flicker.insert(src.to_string(), flicker);
-            return;
         }
-        Flicker::NotYet => {
-            facts.old_clips.insert(src.to_string(), record.clone());
-            "an older kino imported it, the next check reads it".to_string()
+        Err(why) => {
+            facts.unread_clips.insert(src.to_string(), why);
+            if why == Unread::NotYet {
+                facts.old_clips.insert(src.to_string(), record.clone());
+            }
         }
-        Flicker::Never(why) => why,
-    };
-    facts.unread_clips.insert(src.to_string(), why);
+    }
 }
 
 /// Reads the `clips` that `scenes` show, one after another, and starts no other one after `most`.
@@ -89,7 +84,7 @@ pub(crate) async fn read_old_clips(
         let _job = SHOT_JOB.lock().await;
         // Another call may have read it while this one waited.
         let last = svc.media().read_record(&record.id).ok().flatten();
-        if last.is_some_and(|last| matches!(flicker_of(&last), Flicker::NotYet)) {
+        if last.is_some_and(|last| flicker_of(&last) == Err(Unread::NotYet)) {
             // Why it failed is kept with the clip, and the check says it.
             let _ = scan(svc, record).await;
         }
@@ -124,6 +119,7 @@ fn shown_clips<'a>(doc: &'a Document, scenes: &[&'a Scene]) -> HashSet<&'a str> 
 pub(crate) fn unseen_note(svc: &AgentService, project_id: &str, scene_id: &str) -> String {
     let report = svc.last_full_check(project_id, scene_id);
     (report.iter().flat_map(|report| &report.findings))
-        .find(|finding| finding.rule == "flashing" && finding.severity == Severity::Info)
-        .map_or_else(String::new, |finding| format!("\n{}", finding.message))
+        .filter(|finding| finding.rule == "flashing" && finding.severity == Severity::Info)
+        .map(|finding| format!("\n{}", finding.message))
+        .collect()
 }

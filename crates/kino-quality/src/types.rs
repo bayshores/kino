@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::ClipFlicker;
+use crate::{ClipFlicker, Unread};
 use kino_audio_plan::speech::Transcript;
 use kino_schema::{
     BoardShot, CheckWaiver, ClipLink, Cue, Layer, LayerRole, Paint, Rhythm, Scene, SourceEntry,
@@ -1443,7 +1443,7 @@ pub struct CheckContext<'a> {
     /// Where each clip flashes by itself, by its `src`.
     pub clip_flicker: HashMap<String, ClipFlicker>,
     /// Why nobody knows that of a clip, by its `src`.
-    pub unread_clips: HashMap<String, String>,
+    pub unread_clips: HashMap<String, Unread>,
     pub speech: Vec<SpeechEntry>,
     /// The lines the scene's clips say (reference_range's voice row names them in its fix).
     pub clip_lines: Vec<ClipLineSpec>,

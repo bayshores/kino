@@ -12,7 +12,7 @@ use crate::check_view::{
     CheckView, ViewItem, area, box_at, contrast_of, fill_colors_at, hex_rgba, intersection,
     luminance, overlap_area, paint_colors, round_box, runs, sec,
 };
-use crate::clip_flicker::clip_windows;
+use crate::clip_flicker::{Unread, clip_windows, not_checked};
 use crate::flashing::{Cells, Flashes, Kind, flashes_in, luminance_transitions};
 use crate::programs::{ProgramFacts, ProgramTime, SLOW_FRAME_MS, letters_near, touching};
 use crate::techniques::{covered_at, techniques_used, transitions};
@@ -1508,20 +1508,7 @@ pub fn check_flashing(
     }
     spans.sort_by(|a, b| a.from.total_cmp(&b.from));
     let mut findings: Vec<Finding> = flash_finding(view, &spans).into_iter().collect();
-    if !unseen.is_empty() {
-        let places = unseen[..unseen.len().min(FLASH_SPANS)].join(", ");
-        let more = match unseen.len().saturating_sub(FLASH_SPANS) {
-            0 => String::new(),
-            more => format!(" and {more} more"),
-        };
-        findings.push(Finding::new(
-            "flashing",
-            Severity::Info,
-            format!(
-                "Not checked for flashing: {places}{more}. Watch that part yourself: more than 3 flashes a second can trigger seizures."
-            ),
-        ));
-    }
+    findings.extend(unseen);
     findings
 }
 
@@ -1541,7 +1528,7 @@ struct Suspects<'a> {
     /// The same for what a clip does by itself.
     clips: Vec<(&'a ViewItem, (usize, usize))>,
     /// Clips nobody has read for that, and why.
-    unread: Vec<(&'a ViewItem, &'a str)>,
+    unread: Vec<(&'a ViewItem, Unread)>,
 }
 
 /// Where layers change often enough to flash, in samples: every stretch with more than twice
@@ -1604,7 +1591,7 @@ fn flash_windows<'a>(view: &'a CheckView, ctx: &'a CheckContext<'_>) -> Suspects
             found.clips.push((item, (from, to)));
         }
         let unread = item.src.as_ref().and_then(|src| ctx.unread_clips.get(src));
-        if let Some(why) = unread.filter(|_| shown.iter().any(|shown| *shown > 0.0)) {
+        if let Some(&why) = unread.filter(|_| shown.iter().any(|shown| *shown > 0.0)) {
             found.unread.push((item, why));
         }
         if !own.is_empty() {
@@ -1635,7 +1622,7 @@ fn data_flashing(
     view: &CheckView,
     ctx: &CheckContext<'_>,
     provider: &CachedFrameProvider<'_>,
-) -> (Vec<FlashSpan>, Vec<String>) {
+) -> (Vec<FlashSpan>, Vec<Finding>) {
     let suspects = flash_windows(view, ctx);
     // What the layers do comes first, so a restless clip cannot use up the pictures it needs.
     let mut looked: BTreeSet<usize> = BTreeSet::new();
@@ -1654,13 +1641,15 @@ fn data_flashing(
             }
         }
     }
-    let mut unseen: Vec<String> = (suspects.unread.iter())
-        .map(|(item, why)| format!("\"{}\" ({why})", item.name))
+    let mut unseen: Vec<Finding> = (suspects.unread.iter())
+        .map(|(item, why)| why.told(&item.name))
         .collect();
     unseen.extend(late.into_iter().map(|(name, first, last)| {
-        let name = name.map_or("the layers".to_string(), |name| format!("\"{name}\""));
+        let name = name.map_or("the layers".to_string(), |name| {
+            format!("the clip \"{name}\"")
+        });
         let [from, to] = [first, last].map(|at| view.times[at].round());
-        format!("{name} from {from} to {to} s")
+        not_checked(&format!("{name} from {from} to {to} seconds"), "that part")
     }));
     let (width, height) = scaled_dims(view, FLASH_FINE);
     let light = |indexes: std::ops::RangeInclusive<usize>, hide: &[String]| {

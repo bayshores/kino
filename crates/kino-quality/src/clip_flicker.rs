@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::check_view::{CheckView, ViewItem};
 use crate::flashing::{LightTurns, RedTurns, light_of, linear};
 use crate::pixels::MAX_FLASHES;
-use crate::types::CheckContext;
+use crate::types::{CheckContext, Finding, Severity};
 
 /// Turns of one part inside a second of the film that make a place worth a look: three flashes.
 /// The rule refuses four, but it measures larger pictures.
@@ -41,6 +41,42 @@ impl ClipFlicker {
         next.checked_sub(1)
             .is_some_and(|last| second <= places[last][1] + 1e-3)
     }
+}
+
+/// Why nobody knows where a clip flashes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unread {
+    /// The next check reads it.
+    NotYet,
+    TooLong,
+    TooLarge,
+    Broken,
+}
+
+impl Unread {
+    /// The finding for the clip of this name.
+    pub(crate) fn told(self, clip: &str) -> Finding {
+        let why = match self {
+            Self::NotYet => {
+                let told = format!(
+                    "I didn't check for flashing in the clip \"{clip}\", because I ran out of time. The next check will do it."
+                );
+                return Finding::new("flashing", Severity::Info, told);
+            }
+            Self::TooLong => "it's too long",
+            Self::TooLarge => "it's larger than 1080p",
+            Self::Broken => "I couldn't read the file",
+        };
+        not_checked(&format!("the clip \"{clip}\", because {why}"), "it")
+    }
+}
+
+/// The finding for a place nobody looked at; `what` is that place in the next sentence.
+pub(crate) fn not_checked(place: &str, what: &str) -> Finding {
+    let told = format!(
+        "I didn't check for flashing in {place}. Watch {what} yourself, because more than 3 flashes a second can set off a seizure."
+    );
+    Finding::new("flashing", Severity::Info, told)
 }
 
 /// Reads a clip's small pictures one after another.
