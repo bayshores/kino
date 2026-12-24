@@ -17,7 +17,8 @@ Note the time you start: the last message says how long it took.
 
 1. `git clone --depth 1 <link> <a new empty folder>`. A folder the person names is read in place.
 2. Read the README, then what it points to: docs, examples, the changelog, the newest release, the
-   main source file. Look at every picture, GIF and video in the README and docs.
+   main source file. Look at every picture, GIF and video in the README and docs;
+   download the ones that are only linked into a new empty folder.
 3. Write down, each with the file it comes from:
    - what it does, in one sentence a stranger understands
    - who needs it, and what they do today without it
@@ -36,7 +37,8 @@ If you cannot say what it does after this, ask the person that one question.
 People believe what they see working. In this order:
 
 1. Pictures and clips from the repository itself (`project {action:"import"}`). Skip badges, star
-   charts and sponsor logos.
+   charts and sponsor logos. Compare them with the newest release: when they show an older version,
+   say so in the last message.
 2. The project running, when the person said yes: film it (`project {action:"record",
    options:{step:"shoot", url or app, clips}}`, the kino skill's recording reference).
 3. A command line tool: its real output, run or copied from its docs, set as text in kino. Every
@@ -52,7 +54,9 @@ for one recording (`notes {action:"needs"}`).
 2. Save the README and the facts as sources: `edit {ops:[{op:"source", name:"readme", text:"..."}]}`.
    Every word and number on screen comes from them.
 3. Follow the kino skill from step 2: two references, 12 ideas with the obvious one written down
-   first, the 4 kino draws sketched as frames, one built.
+   first, the 4 kino draws sketched as frames, one built. When YouTube refuses the references twice,
+   go on without: `edit {ops:[{op:"waive_check", code:"reference", target:"*", reason:"<why>"}]}`, and
+   say so in the last message.
 
 For a repository the obvious film is: a dark screen, a terminal that types the install command,
 three features, the logo with the star count. Use none of it as the idea.
@@ -66,8 +70,12 @@ Two tests before you build:
 ## 4. What the video must do
 
 - In the first 2 seconds something happens that belongs to this project.
-- By 6 seconds a stranger knows what it does.
-- The real thing is seen working, large enough to read on a phone.
+- By 6 seconds a stranger knows what it does, and before the end why anyone wants it.
+- Every word is one a stranger knows. A term from the project is shown doing its job, or left out.
+- The real thing is seen working. Text people must read is 48 px high or more (a phone shows the
+  video at a fifth of its size); when a whole screen is too small, go close to the part that matters.
+- The picture changes. One table, screen or page is not held for more than about 4 seconds unless
+  something new happens in it that a stranger can name.
 - The end holds the name, spelled as the project spells it, and one thing to do (the install
   command or the address), for 2 seconds or more.
 - Sound that belongs to what is seen, and an end that is an end, not a cut-off song.
@@ -77,9 +85,16 @@ When you did not make the project, and the person did not either, put `unofficia
 
 ## 5. Check and export
 
-`check {fix:"auto"}`, then `look {mode:"review"}`. Look at the frames as a stranger who has never
+Credit every file you imported first (the kino skill's render reference): the credits file is
+written with the video. `check {fix:"auto"}` and read what it moved, then `look {mode:"review"}`. Look at the frames as a stranger who has never
 heard of the project, and fix what they would not understand. Then
 `render {action:"start", quality:"final", out:"<folder>", wait:true}`.
+
+kino stops for the person at the storyboard and later (the kino skill's stops reference). Only when
+the task says nobody can answer, use `read_as:"no_person"` as written there.
+
+From a shell the same calls are `kino <verb> ...`, such as `kino edit '<list of ops>'`; `kino <verb>
+--help` shows each form.
 
 ## 6. Last message
 
