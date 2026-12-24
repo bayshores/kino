@@ -426,9 +426,15 @@ fn read_one(left: &mut &[u8]) -> Option<(u64, Kept)> {
         let numbers = head.as_chunks::<4>().0.iter();
         let mut light: Vec<f32> = numbers.map(|four| f32::from_le_bytes(*four)).collect();
         let tint = light.split_off(cells).as_chunks::<2>().0.to_vec();
-        let (cols, rows) = (width as usize, height as usize);
-        #[rustfmt::skip]
-        return Some((name, Kept::Light(Cells { cols, rows, light, tint })));
+        return Some((
+            name,
+            Kept::Light(Cells {
+                cols: width as usize,
+                rows: height as usize,
+                light,
+                tint,
+            }),
+        ));
     }
     let mut times = Vec::new();
     for _ in 0..count {

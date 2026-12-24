@@ -1,5 +1,5 @@
 //! Streaming low-resolution grayscale frame shot detector
-//! (version 6: `scdet`/MAD cut detection, dip-to-black detection, flash merging, seam flashes,
+//! (version 5: `scdet`/MAD cut detection, dip-to-black detection, flash merging, seam flashes,
 //! too-short shot merging, shot edge detection, residual montage picture-change detection,
 //! held-frame / camera-drift pattern analysis, and where the clip flashes by itself).
 
@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Instant;
 
-use kino_quality::ClipFlicker;
+use kino_quality::{ClipFlicker, FlickerScan};
 use serde::{Deserialize, Serialize};
 
 use crate::ffmpeg_pipe::{BACKGROUND_THREADS, lower_priority};
@@ -50,12 +50,12 @@ const EPSILON: f64 = 0.01;
 pub const MAX_VIDEO_SECONDS: f64 = 20.0 * 60.0;
 /// Maximum frame count analyzed by default (`72,000` frames).
 pub const MAX_VIDEO_FRAMES: usize = 72_000;
-/// What a scan finds: a clip scanned by an older version is scanned once more when needed.
-pub const SHOTS_VERSION: u32 = 6;
+/// Shot-detector algorithm version matching `SHOTS_VERSION = 5`.
+pub const SHOTS_VERSION: u32 = 5;
 /// Bytes per frame of the FFmpeg pipe: the gray thumbnail on black, over the color picture that
-/// [`ClipFlicker`] reads.
-const PIPE_ROW: usize = ClipFlicker::WIDTH * 3;
-const PIPE_BYTES: usize = PIPE_ROW * (THUMBNAIL_HEIGHT + ClipFlicker::HEIGHT);
+/// [`FlickerScan`] reads.
+const PIPE_ROW: usize = FlickerScan::WIDTH * 3;
+const PIPE_BYTES: usize = PIPE_ROW * (THUMBNAIL_HEIGHT + FlickerScan::HEIGHT);
 /// Mean difference below which consecutive frames count as one held drawing.
 pub const HOLD_DIFF: f64 = 0.5;
 const STEP_FRAMES: usize = 4;
@@ -124,10 +124,9 @@ pub struct ShotDetectionResult {
     pub found: ShotDetectionStats,
     pub holds: HoldPattern,
     pub fps: f64,
-    /// The file seconds at which its light or red turns often ([`ClipFlicker`]); empty for frames
-    /// that were not read from a file.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub flicker: Vec<f64>,
+    /// Where it flashes by itself; `None` for frames that were not read from a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flicker: Option<ClipFlicker>,
 }
 
 /// Raw per-frame observations collected during streaming decode or FFmpeg `scdet` pass.
@@ -354,7 +353,7 @@ pub fn find_shots_telling(
         )));
     }
     let file_path = file_path.as_ref();
-    let (wide, high) = (ClipFlicker::WIDTH, ClipFlicker::HEIGHT);
+    let (wide, high) = (FlickerScan::WIDTH, FlickerScan::HEIGHT);
     let vf = format!(
         "scale={ANALYSIS_WIDTH}:-2,scdet=threshold={SCDET_THRESHOLD},metadata=mode=print:key=lavfi.scd.score,split[a][b];\
          [a]scale={THUMBNAIL_WIDTH}:{THUMBNAIL_HEIGHT}:flags=area,format=gray,format=rgb24,pad={wide}:{THUMBNAIL_HEIGHT}[gray];\
@@ -405,7 +404,7 @@ pub fn find_shots_telling(
     });
 
     let mut thumbnails = Vec::new();
-    let mut flicker = ClipFlicker::default();
+    let mut flicker = FlickerScan::default();
     let mut picture = Vec::with_capacity(PIPE_BYTES);
     let mut too_long = false;
     loop {
@@ -459,7 +458,7 @@ pub fn find_shots_telling(
         ));
     }
     let mut found = shots_from_run(&run, options, started.elapsed().as_millis() as u64)?;
-    found.flicker = flicker.finish(&run.times);
+    found.flicker = Some(flicker.finish(&run.times));
     Ok(found)
 }
 
@@ -1134,7 +1133,7 @@ pub fn shots_from_run(
         found,
         holds,
         fps,
-        flicker: Vec::new(),
+        flicker: None,
     })
 }
 

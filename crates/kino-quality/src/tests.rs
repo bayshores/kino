@@ -10,6 +10,7 @@ use kino_schema::{
 };
 use serde_json::{Value, json};
 
+use crate::ClipFlicker;
 use crate::auto_fix::{fix_ops_for, keep_layouts};
 use crate::catalog::{
     FINAL_GATES, RULES, SILENCED_BY, TASTE_RULES, TASTE_WARNINGS, blocks_final, check_scene,
@@ -906,8 +907,10 @@ fn a_clip_is_looked_at_where_its_own_light_turns_at_the_speed_it_plays() {
             },
         };
         let mut ctx = CheckContext::new().with_frame_provider(&draw);
-        let turns = (1..32).map(|turn| f64::from(turn) / 4.0).collect();
-        ctx.clip_flicker.insert(clip.src.clone(), turns);
+        // Often enough only at double speed and more.
+        let mut places = std::array::from_fn(|_| vec![[0.0, 8.0]]);
+        places[0].clear();
+        ctx.clip_flicker.insert(clip.src.clone(), flicker(places));
         let options = CheckOptions {
             codes: Some(vec!["flashing".to_string()]),
             sample_fps: Some(30.0),
@@ -920,6 +923,81 @@ fn a_clip_is_looked_at_where_its_own_light_turns_at_the_speed_it_plays() {
     };
     assert!(found(1.0).is_empty());
     assert_eq!(found(2.0), ["clip"]);
+}
+
+fn flicker(places: [Vec<[f64; 2]>; 5]) -> ClipFlicker {
+    ClipFlicker { version: 1, places }
+}
+
+/// A small film with one clip over all of it, whose file turns often all along, and what the check
+/// says of flashing when the picture is light or dark as `lit(second)` says.
+fn restless(
+    long: f64,
+    extra: Option<Layer>,
+    lit: impl Fn(f64) -> bool + Send + Sync,
+) -> Vec<Finding> {
+    let (mut doc, mut scene) = make_doc_and_scene(long);
+    (scene.width, scene.height) = (64.0, 36.0);
+    let mut clip = create_layer(LayerType::Video);
+    (clip.id, clip.src) = ("clip".to_string(), "/api/media/party.mp4".to_string());
+    (clip.x, clip.y, clip.width, clip.height) = (0.0, 0.0, 64.0, 36.0);
+    clip.media_source_duration = long;
+    scene.layers = vec![clip];
+    scene.layers.extend(extra);
+    doc.scenes = vec![scene.clone()];
+    let draw = FnFrameProvider {
+        func: move |_sid, time, w, h| {
+            let v = if lit(time) { 250 } else { 5 };
+            Ok(solid_frame(w, h, v, v, v, 255))
+        },
+    };
+    let mut ctx = CheckContext::new().with_frame_provider(&draw);
+    let all = std::array::from_fn(|_| vec![[0.0, long]]);
+    ctx.clip_flicker
+        .insert("/api/media/party.mp4".to_string(), flicker(all));
+    let options = CheckOptions {
+        codes: Some(vec!["flashing".to_string()]),
+        sample_fps: Some(30.0),
+        ..CheckOptions::full()
+    };
+    let report = check_scene(&doc, &scene, &options, &ctx).unwrap();
+    report.findings
+}
+
+/// A layer over the small film that blinks ten times a second from `from` to `to`.
+fn blinker(from: f64, to: f64) -> Layer {
+    let mut lamp = create_layer(LayerType::Rectangle);
+    lamp.id = "lamp".to_string();
+    (lamp.x, lamp.y, lamp.width, lamp.height) = (0.0, 0.0, 64.0, 36.0);
+    for k in 0..((to - from) * 10.0) as u32 {
+        let (at, on) = (from + f64::from(k) * 0.1, f64::from(k % 2));
+        let name = format!("l{k}");
+        let blink = make_timed_anim(&name, "opacity", on, 1.0 - on, at, at + 0.02, "linear");
+        lamp.animations.push(blink);
+    }
+    lamp
+}
+
+#[test]
+fn a_restless_clip_is_read_once_and_whole() {
+    let strobe = |time: f64| (time * 8.0 + 1e-6).floor() as i64 % 2 == 0;
+    // A lamp that blinks and changes nothing does not use up the pictures of the clip.
+    let late = move |time: f64| (30.0..34.0).contains(&time) && strobe(time);
+    let found = restless(39.0, Some(blinker(0.0, 20.0)), late);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].at.is_some_and(|at| (29.8..30.5).contains(&at)));
+    // A lamp over a part of a clip that flashes all along does not hide the rest of it.
+    let found = restless(4.0, Some(blinker(1.0, 2.2)), strobe);
+    let told = &found[0].message;
+    assert!(told.contains("from 0") && found.len() == 1, "{told}");
+    // Longer than one check reads: it says what nobody looked at.
+    let found = restless(60.0, None, |_| true);
+    let told = &found[0];
+    assert!(
+        found.len() == 1 && told.severity == Severity::Info,
+        "{told:?}"
+    );
+    assert!(told.message.contains("from 40 to 60 s"), "{told:?}");
 }
 
 #[test]

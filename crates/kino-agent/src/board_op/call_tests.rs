@@ -82,7 +82,7 @@ async fn board_shots_keep_their_clip_sound_with_keep_line() {
     assert!(
         again.text.contains("\nshots: 1 (no cuts found) · crop")
             && kept.extra["shots"].as_array().map(Vec::len) == Some(1)
-            && kept.extra["shotsFound"]["version"] == 6,
+            && kept.extra["shotsFound"]["version"] == 5,
         "{}",
         again.text
     );

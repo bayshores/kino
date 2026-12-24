@@ -734,8 +734,7 @@ pub(crate) async fn ensure_file_shots(svc: &AgentService, src: &str) -> FileShot
                 .chars()
                 .take(200)
                 .collect();
-            let persist = !line.starts_with("failed to spawn ffmpeg");
-            (persist, line)
+            (crate::library_media::fails_again(&line), line)
         })
     })
     .await;

@@ -3,7 +3,6 @@
 
 use serde_json::{Value, json};
 
-use crate::check_facts::CheckFacts;
 use crate::{AgentError, AgentService, ToolResponse};
 use kino_store::MediaRecord;
 
@@ -240,7 +239,7 @@ fn shots_line(record: &MediaRecord) -> String {
 
 /// One shot search at a time, so library media never runs two FFmpeg jobs at once (the
 /// original's createShotFinder shares one run per file).
-static SHOT_JOB: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static SHOT_JOB: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// The start of the error a video too long to search gives.
 const TOO_LONG: &str = "too long to look for shots in";
 
@@ -264,6 +263,11 @@ fn shots_error_reason(line: &str) -> String {
     }
 }
 
+/// Whether a failed search fails again: not when FFmpeg did not even start.
+pub(crate) fn fails_again(error: &str) -> bool {
+    !error.starts_with("failed to spawn ffmpeg")
+}
+
 /// Shots found with held frames by the current finder (SHOTS_VERSION) stay the answer.
 fn current(record: &MediaRecord) -> bool {
     let held = record
@@ -277,11 +281,6 @@ fn current(record: &MediaRecord) -> bool {
         .and_then(Value::as_u64)
         .unwrap_or(0);
     held && version >= u64::from(kino_render_gpu::shot_detect::SHOTS_VERSION)
-}
-
-/// A clip an older finder read, or none yet, that FFmpeg has not failed on.
-pub(crate) fn needs_scan(record: &MediaRecord) -> bool {
-    !current(record) && !record.extra.contains_key("shotsError")
 }
 
 /// `fileShots` for a video of the library: the shots kept with its
@@ -311,6 +310,18 @@ pub(crate) async fn file_shots(svc: &AgentService, record: &MediaRecord) -> Resu
     {
         return Ok(shots.clone());
     }
+    match scan(svc, record).await {
+        Ok(found) => Ok(found["shots"].clone()),
+        Err(line) => known.ok_or_else(|| shots_error_reason(&line)),
+    }
+}
+
+/// Looks through all pictures of a video and keeps what it finds in its record, or why it failed.
+/// The caller holds [`SHOT_JOB`].
+pub(crate) async fn scan(
+    svc: &AgentService,
+    record: &MediaRecord,
+) -> Result<serde_json::Map<String, Value>, String> {
     let path = svc.media().media_path(&record.id);
     let duration = record.extra.get("duration").and_then(Value::as_f64);
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -331,18 +342,15 @@ pub(crate) async fn file_shots(svc: &AgentService, record: &MediaRecord) -> Resu
         })
         .map_err(|error| error.to_string())?;
     let found = rx.await.map_err(|error| error.to_string())?;
-    let (fields, answer) = match found {
-        Ok(found) => {
-            let fields = crate::media_import::shot_facts(&found);
-            let shots = fields["shots"].clone();
-            (fields, Ok(shots))
+    let answer = found
+        .map(|found| crate::media_import::shot_facts(&found))
+        .map_err(|error| first_error_line(&error));
+    let fields = match &answer {
+        Ok(found) => found.clone(),
+        Err(line) if fails_again(line) => {
+            serde_json::Map::from_iter([("shotsError".to_string(), json!(line))])
         }
-        Err(error) => {
-            let line = first_error_line(&error);
-            let answer = known.ok_or_else(|| shots_error_reason(&line));
-            let failed = [("shotsError".to_string(), json!(line))];
-            (serde_json::Map::from_iter(failed), answer)
-        }
+        Err(_) => return answer,
     };
     // Not kept (a record that cannot be written): this answer still says them, the next call
     // looks again.
@@ -350,25 +358,12 @@ pub(crate) async fn file_shots(svc: &AgentService, record: &MediaRecord) -> Resu
         .media()
         .update_record(&record.id, |now| {
             let mut next = now.clone();
+            next.extra.remove("shotsError");
             next.extra.extend(fields);
             Some(next)
         })
         .await;
     answer
-}
-
-/// The facts of a check that draws: each clip an older kino imported is scanned first, once a
-/// file, for what this one wants to know.
-pub(crate) async fn scanned_facts(
-    svc: &AgentService,
-    gather: impl Fn() -> CheckFacts,
-) -> CheckFacts {
-    let facts = gather();
-    let mut scanned = false;
-    for clip in &facts.old_clips {
-        scanned |= file_shots(svc, clip).await.is_ok();
-    }
-    if scanned { gather() } else { facts }
 }
 
 /// `library {topic:"media", search?, page?}`.

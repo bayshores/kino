@@ -2489,9 +2489,8 @@ async fn slow_gates(
     // still open, and critic lines about something deleted since (render's fold, run 8).
     let mut open_notes =
         final_open_notes(svc, caller, project_id, rev, doc, scene, still, duration).await?;
-    open_notes.push_str(&perception_notes);
-    open_notes.push_str(&rough_song);
-    open_notes.push_str(&goes_out);
+    let unseen = crate::clip_reading::unseen_note(svc, project_id, &scene.id);
+    open_notes.extend([perception_notes, rough_song, goes_out, unseen]);
     // A final render's receipt says how many findings the agent called fine (waivedNote).
     let state = svc.agent_state().read(project_id).await?;
     let waived = crate::final_gates::waived_note_for(svc, project_id, rev, doc, &state);

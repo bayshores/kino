@@ -552,8 +552,13 @@ impl<'a> Probe<'a> {
             // One number is all there is to keep.
             let (light, tint) = (vec![size as f32], vec![[0.0; 2]]);
             let (cols, rows) = (1, 1);
-            #[rustfmt::skip]
-            kept.put(name, Kept::Light(Cells { cols, rows, light, tint }));
+            let cells = Cells {
+                cols,
+                rows,
+                light,
+                tint,
+            };
+            kept.put(name, Kept::Light(cells));
         }
         Some(size)
     }

@@ -30,6 +30,7 @@ pub mod chat;
 pub mod check;
 pub mod check_facts;
 mod clean_background;
+mod clip_reading;
 mod clip_sounds;
 mod color_match;
 mod commons;

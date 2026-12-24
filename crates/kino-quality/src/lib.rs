@@ -37,7 +37,7 @@ pub use check_view::{
     CheckView, CheckViewOptions, DEFAULT_FPS, MAX_EVALUATIONS, create_check_view, has_text_changes,
     shown_text_at,
 };
-pub use clip_flicker::ClipFlicker;
+pub use clip_flicker::{ClipFlicker, FlickerScan};
 pub use flashing::luminance_transitions;
 pub use kept_pictures::PictureShelf;
 pub use level::{ALWAYS_RULES, LOOK_RULES, Level, STYLE_ERRORS, level_of};

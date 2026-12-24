@@ -428,10 +428,12 @@ async fn a_clip_that_flashes_by_itself_holds_the_final_render() {
         return;
     }
     let pid = create_sample_project(&svc, "Party").await;
-    let clip = crate::media_import::import_for_project(&svc, &file, None, Some(pid.clone()))
-        .await
-        .expect("import")
-        .record;
+    let import = async || {
+        let imported =
+            crate::media_import::import_for_project(&svc, &file, None, Some(pid.clone())).await;
+        imported.expect("import").record
+    };
+    let (clip, hidden) = (import().await, import().await);
     let edit = edit_call(
         &svc,
         json!({ "project": pid, "ops": [
@@ -439,6 +441,8 @@ async fn a_clip_that_flashes_by_itself_holds_the_final_render() {
             { "op": "add_layer", "layerType": "video", "name": "party", "properties": {
                 "src": format!("/api/media/{}", clip.id), "x": 0, "y": 0, "width": 320,
                 "height": 180, "mediaSourceDuration": 2 } },
+            { "op": "add_layer", "layerType": "video", "name": "unused", "properties": {
+                "src": format!("/api/media/{}", hidden.id), "visible": false } },
         ] }),
     )
     .await;
@@ -453,26 +457,58 @@ async fn a_clip_that_flashes_by_itself_holds_the_final_render() {
         "{found}"
     );
     assert!(found.contains("made by \"party\""), "{found}");
-    // A clip an older kino imported has never been read for this: the final render does it now.
-    svc.media()
-        .update_record(&clip.id, |now| {
+    // Clips an older kino imported have never been read for this: the final render reads the one
+    // it shows.
+    let change = async |id: &str, fields: serde_json::Value| {
+        let forget = |now: &kino_store::MediaRecord| {
             let mut next = now.clone();
             next.extra.remove("flicker");
-            let found = next.extra.get_mut("shotsFound").expect("shots found");
-            found["version"] = json!(5);
+            next.extra
+                .extend(fields.as_object().cloned().unwrap_or_default());
             Some(next)
-        })
-        .await
-        .expect("forget");
+        };
+        (svc.media().update_record(id, forget).await).expect("forget");
+    };
+    assert_ne!(clip.id, hidden.id);
+    change(
+        &clip.id,
+        json!({ "shotsError": "failed to spawn ffmpeg: not found" }),
+    )
+    .await;
+    change(&hidden.id, json!({})).await;
+    let is_read = |id: &str| {
+        let record = svc.media().read_record(id).expect("record").expect("kept");
+        record.extra.contains_key("flicker")
+    };
     let out = ws.dir.join("final.mp4");
     let render = json!({ "project": pid, "quality": "final", "out": out, "wait": true });
-    let held = (svc.call(ToolVerb::Render, render, caller.clone()).await).expect("render");
+    let held = (svc
+        .call(ToolVerb::Render, render.clone(), caller.clone())
+        .await)
+        .expect("render");
     assert!(!held.ok && held.text.contains("flashing"), "{}", held.text);
     assert!(!out.exists());
+    assert!(is_read(&clip.id) && !is_read(&hidden.id));
     // In a corner, under a quarter of the block the guidance measures, it may blink.
     let small = json!({ "project": pid, "ops": [{ "op": "update_layer", "layer": "party",
         "properties": { "width": 32, "height": 18 } }] });
     assert!(edit_call(&svc, small).await.ok);
     let found = check().await.text;
     assert!(!found.contains("flashing"), "{found}");
+    // One that cannot be read is no error, but the check and the finished film say so.
+    let why = "too long to look for shots in: it is 25 min";
+    change(&clip.id, json!({ "shotsError": why })).await;
+    let large = json!({ "project": pid, "ops": [{ "op": "update_layer", "layer": "party",
+        "properties": { "width": 320, "height": 180 } }] });
+    assert!(edit_call(&svc, large).await.ok);
+    let note = format!("Not checked for flashing: \"party\" ({why})");
+    let all = json!({ "project": pid });
+    let found = (svc.call(ToolVerb::Check, all, caller.clone()).await).expect("check");
+    let found = found.text;
+    assert!(
+        found.contains(&note) && !found.contains("E flashing"),
+        "{found}"
+    );
+    let done = (svc.call(ToolVerb::Render, render, caller).await).expect("render");
+    assert!(done.ok && done.text.contains(&note), "{}", done.text);
 }
