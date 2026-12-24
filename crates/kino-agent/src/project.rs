@@ -1,7 +1,7 @@
-//! `project` verb handler covering all 12 project actions:
+//! `project` verb handler covering all 13 project actions:
 //! `list`, `new` (alias `create`), `open`, `rename`, `duplicate`, `delete` (alias `archive`),
-//! `export`, `import`, `settings` (including `appearance` and `stageThemeId`), `share`, `record` and `manage`
-//! (workspace actions, in manage.rs).
+//! `export`, `import`, `settings` (including `appearance` and `stageThemeId`), `share`, `record`, `manage`
+//! (workspace actions, in manage.rs) and `mods` (mods.rs).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use crate::call_target::{need_project_tool_project, project_tool_project};
 use crate::media_import::{import_for_project_with, imported_text};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
-const PROJECT_ACTIONS: [&str; 12] = [
+const PROJECT_ACTIONS: [&str; 13] = [
     "list",
     "new",
     "open",
@@ -31,12 +31,13 @@ const PROJECT_ACTIONS: [&str; 12] = [
     "share",
     "record",
     "manage",
+    "mods",
 ];
 
 /// The answer to an agent that tries to change the approvals, the stops, Auto mode or a limit.
 const PERSON_ONLY_SETTINGS: &str = "Not saved: approvals, stops, the approval mode and limits are the person's to change, in kino Settings. An agent cannot change them.";
 
-/// Dispatch all 12 `project` verb actions against `kino_store`.
+/// Dispatch all 13 `project` verb actions against `kino_store`.
 pub async fn handle_project(
     svc: &AgentService,
     input: &Value,
@@ -61,6 +62,7 @@ pub async fn handle_project(
         "settings" => action_settings(svc, input, caller).await,
         "share" => action_share(svc, input, caller).await,
         "record" => action_record(svc, input, caller).await,
+        "mods" => crate::mods::action(svc, input).await,
         "manage" => {
             let project = project_tool_project(svc, input, caller);
             crate::manage::manage(svc, input, caller, project).await

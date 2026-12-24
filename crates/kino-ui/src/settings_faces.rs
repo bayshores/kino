@@ -86,7 +86,7 @@ pub(crate) fn play_on_enter(
     })
 }
 
-fn ease(t: f32) -> f32 {
+pub(crate) fn ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -100,9 +100,9 @@ fn ease_out(t: f32) -> f32 {
 // ---------------------------------------------------------------------------
 
 /// A place to draw, `w` by `h` with 0, 0 at its top left.
-struct Pen<'a> {
+pub(crate) struct Pen<'a> {
     from: Point<Pixels>,
-    w: f32,
+    pub(crate) w: f32,
     h: f32,
     window: &'a mut Window,
 }
@@ -112,7 +112,12 @@ impl Pen<'_> {
         self.from + point(px(x), px(y))
     }
 
-    fn block(&mut self, (x, y, w, h): (f32, f32, f32, f32), r: f32, fill: impl Into<Background>) {
+    pub(crate) fn block(
+        &mut self,
+        (x, y, w, h): (f32, f32, f32, f32),
+        r: f32,
+        fill: impl Into<Background>,
+    ) {
         if w <= 0.0 || h <= 0.0 {
             return;
         }
@@ -127,7 +132,7 @@ impl Pen<'_> {
         }
     }
 
-    fn polygon(&mut self, corners: &[(f32, f32)], fill: impl Into<Background>) {
+    pub(crate) fn polygon(&mut self, corners: &[(f32, f32)], fill: impl Into<Background>) {
         let points: Vec<_> = corners.iter().map(|(x, y)| self.at(*x, *y)).collect();
         let mut path = PathBuilder::fill();
         path.add_polygon(&points, true);
@@ -135,7 +140,7 @@ impl Pen<'_> {
     }
 }
 
-fn drawing(h: f32, draw: impl FnOnce(&mut Pen) + 'static) -> AnyElement {
+pub(crate) fn drawing(h: f32, draw: impl FnOnce(&mut Pen) + 'static) -> AnyElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
@@ -175,7 +180,7 @@ fn cut_at(rest: f32, age: Age) -> f32 {
 }
 
 /// The corners of a rounded box, with enough points on each bend to look round.
-fn rounded_corners(w: f32, h: f32, r: f32) -> Vec<(f32, f32)> {
+pub(crate) fn rounded_corners(w: f32, h: f32, r: f32) -> Vec<(f32, f32)> {
     const BEND: usize = 6;
     let bends = [(w - r, r), (w - r, h - r), (r, h - r), (r, r)];
     let mut corners = Vec::new();
@@ -189,7 +194,10 @@ fn rounded_corners(w: f32, h: f32, r: f32) -> Vec<(f32, f32)> {
 }
 
 /// The part of a shape where `inside` is not negative; `inside` is a straight edge.
-fn cut_off(corners: &[(f32, f32)], inside: impl Fn((f32, f32)) -> f32) -> Vec<(f32, f32)> {
+pub(crate) fn cut_off(
+    corners: &[(f32, f32)],
+    inside: impl Fn((f32, f32)) -> f32,
+) -> Vec<(f32, f32)> {
     let mut kept = Vec::new();
     for (i, &to) in corners.iter().enumerate() {
         let from = corners[(i + corners.len() - 1) % corners.len()];

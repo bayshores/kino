@@ -50,6 +50,7 @@ pub mod settings;
 mod settings_agents;
 mod settings_faces;
 mod settings_icons;
+mod settings_mods;
 mod settings_panels;
 mod settings_tiles;
 pub mod shell;

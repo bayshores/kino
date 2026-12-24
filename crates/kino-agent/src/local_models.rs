@@ -17,21 +17,34 @@ use kino_ml::transcribe::WhisperModelSpec;
 use crate::types::ServiceConfig;
 
 /// How long a call of an open kino waits for a fetch before it answers "ask again".
-const WAIT: Duration = Duration::from_secs(8);
+pub(crate) const WAIT: Duration = Duration::from_secs(8);
 /// A fetch that failed is told again for this long before the next call tries it once more.
 const RETRY: Duration = Duration::from_secs(60);
 /// A `.part` file this old belongs to a kino that stopped in the middle.
 const LEFT_OVER: Duration = Duration::from_secs(3_600);
+/// A `.part` file that did not grow for this long is no longer being fetched (a fetch gives up
+/// after a minute without an answer).
+const STILL: Duration = Duration::from_secs(70);
 
 /// One fetch at a time in this process.
 static FETCHING: LazyLock<Arc<tokio::sync::Mutex<()>>> = LazyLock::new(Arc::default);
-/// The last fetch that failed: which model, when and why.
-static FAILED: Mutex<Option<(&'static str, Instant, String)>> = Mutex::new(None);
+/// The last fetch of a model that failed: which one, when and why.
+static FAILED: Mutex<Vec<(&'static str, Instant, String)>> = Mutex::new(Vec::new());
+/// The models on their way in this process, by key.
+static COMING: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+/// In a model's folder once a person removed it: kino does not fetch it again by itself.
+const REMOVED: &str = "removed";
 
-/// A model a feature needs.
+/// A model a feature needs. People see it as a mod (`mods`).
 #[derive(Clone, Copy)]
 pub(crate) struct LocalModel {
-    /// What it is to a reader ("the sound model").
+    /// Its name in a call (`project {action:"mods", install:"drawn"}`).
+    pub key: &'static str,
+    /// Its name as a mod.
+    pub title: &'static str,
+    /// What kino can do with it, in one short sentence.
+    pub does: &'static str,
+    /// What it is inside a sentence ("the sound model").
     pub name: &'static str,
     /// Its folder under `<data>/models`.
     pub folder: &'static str,
@@ -52,6 +65,9 @@ impl LocalModel {
 
 /// SigLIP in its small form (213 MB): the image model, which compares pictures with words.
 pub(crate) const PICTURES: LocalModel = LocalModel {
+    key: "search",
+    title: "Footage search",
+    does: "Finds a moment in a video from a few words.",
     name: "the image model",
     folder: "hf/Xenova/siglip-base-patch16-224",
     setting: "KINO_LOOK_DOWNLOAD",
@@ -105,13 +121,20 @@ impl NotYet {
             Self::Fetching(mb) => format!(
                 "Kino is fetching {what} ({mb} MB, once): send the same call again in a minute."
             ),
-            Self::Off(why) | Self::Failed(why) => {
-                let mut letters = why.chars();
-                let first = letters.next().map(|c| c.to_uppercase().to_string());
-                format!("{}{}.", first.unwrap_or_default(), letters.as_str())
-            }
+            Self::Off(why) => sentence(&why),
+            Self::Failed(why) => format!(
+                "{} Kino tries again when you send the same call in a minute.",
+                sentence(&why)
+            ),
         }
     }
+}
+
+/// Words that stand inside other words, as a sentence of their own.
+pub(crate) fn sentence(words: &str) -> String {
+    let mut letters = words.chars();
+    let first = letters.next().map(|c| c.to_uppercase().to_string());
+    format!("{}{}.", first.unwrap_or_default(), letters.as_str())
 }
 
 fn missing(model: &LocalModel, data_dir: &Path) -> Vec<(PathBuf, WhisperModelSpec<'static>)> {
@@ -168,25 +191,152 @@ pub(crate) async fn ready(
                 Err(_) => return Err(NotYet::Fetching(mb)),
             }
         };
-        if let Some(why) = failed_lately(model.name) {
+        if let Some(why) = failed_lately(model) {
             return Err(NotYet::Failed(why));
         }
-        let (home, name) = (data_dir.clone(), model.name);
+        let home = data_dir.clone();
+        let coming = Coming::new(model);
         let work = crate::background::spawn(async move {
-            let _turn = turn;
-            let result = fetch(&home, library, files).await;
-            if let Ok(mut failed) = FAILED.lock() {
-                *failed = result
-                    .err()
-                    .map(|why| (name, Instant::now(), failed_text(name, &why)));
+            let (_turn, _coming) = (turn, coming);
+            if let Err(why) = fetch(&home, library, files).await {
+                remember_failure(model, failed_text(model.name, &why));
             }
         });
         if tokio::time::timeout(left, work).await.is_err() {
             return Err(NotYet::Fetching(mb));
         }
-        if let Some(why) = failed_lately(model.name) {
+        if let Some(why) = failed_lately(model) {
             return Err(NotYet::Failed(why));
         }
+    }
+}
+
+/// Fetches a model because somebody asked for it by name, also one that a person removed before.
+/// It waits for its turn behind other fetches. A failure is kept for `failed_lately`.
+pub(crate) fn install(
+    model: &'static LocalModel,
+    config: &ServiceConfig,
+) -> tokio::task::JoinHandle<()> {
+    let _ = std::fs::remove_file(model.home(&config.data_dir).join(REMOVED));
+    if let Ok(mut failed) = FAILED.lock() {
+        failed.retain(|(of, ..)| *of != model.key);
+    }
+    let (coming, config) = (Coming::new(model), config.clone());
+    crate::background::spawn(async move {
+        let _coming = coming;
+        loop {
+            match ready(model, &config).await {
+                Err(NotYet::Fetching(_)) => {}
+                Err(NotYet::Off(why)) => return remember_failure(model, why),
+                Err(NotYet::Failed(_)) | Ok(()) => return,
+            }
+        }
+    })
+}
+
+/// Takes a model off this computer, and the library too when no other model needs it. It stays
+/// away until `install`.
+pub(crate) fn remove(model: &LocalModel, data_dir: &Path) -> std::io::Result<()> {
+    let gone = |done: std::io::Result<()>| match done {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    };
+    let home = model.home(data_dir);
+    // The mark comes first: a removal that stops halfway is not fetched again.
+    std::fs::create_dir_all(&home)?;
+    std::fs::write(home.join(REMOVED), "")?;
+    for (at, spec) in model.files {
+        // Only what kino fetched: a person may keep files of their own beside it.
+        match at
+            .split('/')
+            .next()
+            .filter(|top| top.ends_with(".mlpackage"))
+        {
+            Some(package) => {
+                let package = home.join(package);
+                gone(std::fs::remove_dir_all(&package))?;
+                // What macOS made of it.
+                gone(std::fs::remove_dir_all(package.with_extension("mlmodelc")))?;
+            }
+            None => gone(std::fs::remove_file(home.join(at).join(spec.file)))?,
+        }
+    }
+    let needed = |other: &&LocalModel| other.library && missing(other, data_dir).is_empty();
+    if model.library && !crate::mods::MODELS.iter().any(needed) {
+        gone(std::fs::remove_dir_all(onnx_runtime_folder(data_dir)))?;
+    }
+    Ok(())
+}
+
+/// Says that a model is on its way for as long as it lives.
+pub(crate) struct Coming(&'static str);
+
+impl Coming {
+    pub fn new(model: &'static LocalModel) -> Self {
+        if let Ok(mut coming) = COMING.lock() {
+            coming.push(model.key);
+        }
+        Self(model.key)
+    }
+}
+
+impl Drop for Coming {
+    fn drop(&mut self) {
+        if let Ok(mut coming) = COMING.lock()
+            && let Some(at) = coming.iter().position(|key| *key == self.0)
+        {
+            coming.swap_remove(at);
+        }
+    }
+}
+
+/// How many bytes a model takes to fetch, and how many of them are here.
+pub(crate) fn progress(model: &LocalModel, data_dir: &Path) -> (u64, u64) {
+    let library = ONNX_RUNTIME.filter(|_| no_library(model, data_dir));
+    let library = library.map(|of| (onnx_runtime_folder(data_dir), of.archive, of.bytes));
+    let home = model.home(data_dir);
+    let files = (model.files.iter()).map(|(at, spec)| (home.join(at), spec.file, spec.bytes));
+    (files.chain(library)).fold((0, 0), |(all, here), (folder, file, bytes)| {
+        let got = if folder.join(file).is_file() {
+            bytes
+        } else {
+            being_written(&folder, file)
+        };
+        (all + bytes, here + got.min(bytes))
+    })
+}
+
+/// The size of a file that is being fetched now.
+fn being_written(folder: &Path, file: &str) -> u64 {
+    (std::fs::read_dir(folder).into_iter().flatten().flatten())
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.ends_with(".part") && name.strip_prefix(file).is_some_and(|n| n.starts_with('.'))
+        })
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(|meta| {
+            let age = meta.modified().ok().and_then(|at| at.elapsed().ok());
+            age.is_none_or(|age| age < STILL)
+        })
+        .map(|meta| meta.len())
+        .max()
+        .unwrap_or(0)
+}
+
+/// Whether a model is on its way in this process.
+pub(crate) fn coming(model: &LocalModel) -> bool {
+    COMING
+        .lock()
+        .is_ok_and(|coming| coming.contains(&model.key))
+}
+
+/// Whether this computer can run a model at all.
+pub(crate) fn runs_here(model: &LocalModel, data_dir: &Path) -> bool {
+    if model.library {
+        ONNX_RUNTIME.is_some() || !no_library(model, data_dir)
+    } else {
+        cfg!(target_os = "macos")
     }
 }
 
@@ -198,6 +348,12 @@ fn refused(
     mb: u64,
 ) -> Option<String> {
     let name = model.name;
+    if model.home(&config.data_dir).join(REMOVED).is_file() {
+        return Some(format!(
+            "{name} was removed in kino's Settings > Mods. Ask the person before you bring it back with project {{action:\"mods\", install:\"{}\"}}",
+            model.key
+        ));
+    }
     if no_library && ONNX_RUNTIME.is_none() {
         return Some(format!(
             "{name} needs ONNX Runtime 1.31 or newer, and there is no ready-made one for this computer (Microsoft makes it for Apple silicon Macs). Set ORT_DYLIB_PATH to one you built"
@@ -219,15 +375,21 @@ fn refused(
 }
 
 fn failed_text(name: &str, why: &str) -> String {
-    format!(
-        "{name} could not be fetched ({why}). Check the internet connection; kino tries again when you call this in a minute"
-    )
+    format!("{name} could not be fetched ({why}). Check the internet connection")
 }
 
-fn failed_lately(name: &str) -> Option<String> {
+fn remember_failure(model: &LocalModel, why: String) {
+    if let Ok(mut failed) = FAILED.lock() {
+        failed.retain(|(of, ..)| *of != model.key);
+        failed.push((model.key, Instant::now(), why));
+    }
+}
+
+/// Why the last fetch of a model did not work, for a minute.
+pub(crate) fn failed_lately(model: &LocalModel) -> Option<String> {
     let failed = FAILED.lock().ok()?;
-    (failed.as_ref())
-        .filter(|(of, at, _)| *of == name && at.elapsed() < RETRY)
+    (failed.iter())
+        .find(|(of, at, _)| *of == model.key && at.elapsed() < RETRY)
         .map(|(_, _, why)| why.clone())
 }
 
@@ -247,7 +409,7 @@ async fn fetch(
         };
         let archive = crate::transcripts::fetch_model(&folder, spec).await?;
         tokio::task::spawn_blocking(move || {
-            let done = install(&archive, &release, &folder);
+            let done = unpack_library(&archive, &release, &folder);
             let _ = std::fs::remove_file(&archive);
             done
         })
@@ -274,7 +436,11 @@ fn clear_left_over(folder: &Path) {
 
 /// Unpacks the library and its license from the release archive. The library gets its name only
 /// once its size and hash are right.
-fn install(archive: &Path, release: &OnnxRuntimeRelease, folder: &Path) -> Result<(), String> {
+fn unpack_library(
+    archive: &Path,
+    release: &OnnxRuntimeRelease,
+    folder: &Path,
+) -> Result<(), String> {
     let io = |e: std::io::Error| format!("ONNX Runtime could not be unpacked: {e}");
     let (license, library) = (
         folder.join("LICENSE"),
@@ -378,9 +544,9 @@ mod tests {
         };
         let kept = dir.join("kept");
         std::fs::create_dir_all(&kept).expect("temp dir");
-        assert!(install(&packed, &release("00"), &kept).is_err());
+        assert!(unpack_library(&packed, &release("00"), &kept).is_err());
         assert!(!kept.join(ORT_DYLIB_FILENAME).exists());
-        install(&packed, &release(&hash), &kept).expect("installed");
+        unpack_library(&packed, &release(&hash), &kept).expect("unpacked");
         let mut names: Vec<_> = (std::fs::read_dir(&kept).expect("folder").flatten())
             .map(|e| e.file_name().to_string_lossy().to_string())
             .collect();
@@ -392,8 +558,7 @@ mod tests {
     #[tokio::test]
     async fn a_model_that_is_not_here_says_what_turns_it_on() {
         let config = ServiceConfig::new(std::env::temp_dir().join("kino-no-models"));
-        let drawn = &crate::cutout_drawn::FIGURES;
-        for model in [&crate::sound_heard::EAR, &PICTURES, drawn] {
+        for model in crate::mods::MODELS {
             let Err(NotYet::Off(why)) = ready(model, &config).await else {
                 panic!("a test never fetches");
             };

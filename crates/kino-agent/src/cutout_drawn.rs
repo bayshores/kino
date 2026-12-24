@@ -28,6 +28,9 @@ type Size = (usize, usize);
 
 /// The two models for drawn figures (208 MB): one finds them, one redraws their edge.
 pub(crate) const FIGURES: LocalModel = LocalModel {
+    key: "drawn",
+    title: "Drawn characters",
+    does: "Cuts out cartoons and other drawn characters with cleaner edges.",
     name: "the model for drawn figures",
     folder: "kino/drawn-figures",
     setting: "KINO_DRAWN_DOWNLOAD",

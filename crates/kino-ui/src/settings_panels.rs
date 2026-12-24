@@ -69,6 +69,7 @@ where
         SettingsSection::Agents => {
             crate::settings_agents::agents_panel(state, panel_w, theme, fonts, on_event)
         }
+        SettingsSection::Mods => crate::settings_mods::mods_panel(state, theme, on_event),
         SettingsSection::Video => video_panel(state, theme, on_event),
         SettingsSection::AskFirst => stops_panel(state, theme, fonts, on_event),
         SettingsSection::Alerts => alerts_panel(state, theme, on_event),
