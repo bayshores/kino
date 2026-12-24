@@ -550,9 +550,15 @@ impl<'a> Probe<'a> {
             && self.broken.len() == broken
         {
             // One number is all there is to keep.
-            let light = vec![size as f32];
+            let (light, tint) = (vec![size as f32], vec![[0.0; 2]]);
             let (cols, rows) = (1, 1);
-            kept.put(name, Kept::Light(Cells { cols, rows, light }));
+            let cells = Cells {
+                cols,
+                rows,
+                light,
+                tint,
+            };
+            kept.put(name, Kept::Light(cells));
         }
         Some(size)
     }
@@ -1225,6 +1231,7 @@ fn flashes_of(
     rate: f64,
 ) -> Vec<FlashSpan> {
     let second = rate.ceil() as usize;
+    let time = |tick: usize| tick as f64 / rate;
     let around = |found: &[Flashes], tick: usize| {
         found
             .iter()
@@ -1281,7 +1288,7 @@ fn flashes_of(
             .filter(|f| near.contains(&f.0))
             .cloned()
             .collect();
-        let most_swing = swing(&whole, worst.place) * (1.0 - OWN_SWING);
+        let most_swing = swing(&whole, worst.place, worst.kind) * (1.0 - OWN_SWING);
         // How much still flashes, and whether a real part of the brightness holds still. An area
         // just over the limit falls under it with anything left out, so the first is not enough.
         let mut without = |more: &[&ViewEffect]| {
@@ -1297,7 +1304,7 @@ fn flashes_of(
             let left = (flashes_in(&drawn, rate).iter())
                 .map(|f| f.share)
                 .fold(0.0, f64::max);
-            let swings = swing(&drawn, worst.place);
+            let swings = swing(&drawn, worst.place, worst.kind);
             Some((left <= half && swings <= most_swing, swings))
         };
         let mut here: Vec<&ViewEffect> = effects
@@ -1328,7 +1335,7 @@ fn flashes_of(
             && let Some((true, still)) = without(&here)
         {
             // The one that swings the light most with every other left out, when that is much.
-            let mut most = swing(&whole, worst.place) * OWN_SWING;
+            let mut most = swing(&whole, worst.place, worst.kind) * OWN_SWING;
             for (at, &effect) in here.iter().enumerate() {
                 let others = [&here[..at], &here[at + 1..]].concat();
                 let own = without(&others).map_or(0.0, |(_, swings)| swings - still);
@@ -1346,17 +1353,7 @@ fn flashes_of(
             all.sort_by_key(|e| (worst.from..=worst.to).find(|&tick| on(e, tick)));
             let mut item_ids: Vec<String> = all.iter().map(|e| e.item_id.clone()).collect();
             item_ids.dedup();
-            let time = |tick: usize| tick.saturating_sub(1) as f64 / rate;
-            spans.push(FlashSpan {
-                item_ids,
-                cuts: false,
-                from: time(worst.from),
-                to: worst.to as f64 / rate,
-                second: time(worst.second),
-                worst: worst.worst,
-                share: worst.share,
-                place: worst.place,
-            });
+            spans.push(FlashSpan::of(worst, item_ids, false, time));
         }
         let Some(cause) = made else {
             frames.retain(|(tick, _)| !near.contains(tick));
@@ -1400,16 +1397,13 @@ fn flashes_of(
                 .map(|now| now.share)
                 .fold(0.0, f64::max);
             if was.peak == worst.peak || still <= was.share / 2.0 {
-                spans.push(FlashSpan {
-                    item_ids: vec![cause.item_id.clone()],
-                    cuts: false,
-                    from: from.saturating_sub(1) as f64 / rate,
-                    to: to as f64 / rate,
-                    second: shown.second.saturating_sub(1) as f64 / rate,
-                    worst: shown.worst,
-                    share: shown.share,
-                    place: shown.place,
-                });
+                let whole = Flashes { from, to, ..*shown };
+                spans.push(FlashSpan::of(
+                    &whole,
+                    vec![cause.item_id.clone()],
+                    false,
+                    time,
+                ));
             }
         }
         stretches = left;

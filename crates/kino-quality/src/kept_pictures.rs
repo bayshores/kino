@@ -19,7 +19,7 @@ const MOST_BYTES: usize = 64 << 20;
 /// Seconds around a moment that still count as it: a shutter, the view's own sampling.
 const MARGIN: f64 = 0.1;
 /// Starts the kept bytes; another number says they are written another way.
-const FORMAT: u64 = 1;
+const FORMAT: u64 = 2;
 
 /// Where the pictures of a scene stay between checks.
 pub trait PictureShelf: Sync {
@@ -29,7 +29,7 @@ pub trait PictureShelf: Sync {
     fn stamp(&self, src: &str) -> u64;
 }
 
-/// One kept answer: a picture and what its programs cost, or only the light of its cells.
+/// One kept answer: a picture and what its programs cost, or only the light and color of its cells.
 #[derive(Clone)]
 pub(crate) enum Kept {
     Picture(RgbaFrame, Vec<ProgramTime>),
@@ -40,7 +40,7 @@ impl Kept {
     fn bytes(&self) -> usize {
         match self {
             Kept::Picture(frame, times) => frame.pixels.len() + times.len() * 64 + 32,
-            Kept::Light(cells) => cells.light.len() * 4 + 32,
+            Kept::Light(cells) => cells.light.len() * 12 + 32,
         }
     }
 }
@@ -386,7 +386,8 @@ impl<'a> KeptPictures<'a> {
                     [1, cells.cols, cells.rows, 0]
                         .into_iter()
                         .for_each(&mut number);
-                    out.extend(cells.light.iter().flat_map(|light| light.to_le_bytes()));
+                    let tint = cells.tint.as_flattened();
+                    out.extend((cells.light.iter().chain(tint)).flat_map(|one| one.to_le_bytes()));
                 }
             }
         }
@@ -416,19 +417,22 @@ fn read_one(left: &mut &[u8]) -> Option<(u64, Kept)> {
     let name = u64::from_le_bytes(take(left)?);
     let mut number = || Some(u32::from_le_bytes(take(left)?));
     let (kind, width, height, count) = (number()?, number()?, number()?, number()?);
-    let size = (width as usize)
-        .checked_mul(height as usize)?
-        .checked_mul(4)?;
-    let (head, rest) = left.split_at_checked(size)?;
+    let cells = (width as usize).checked_mul(height as usize)?;
+    // Four bytes a pixel, or three numbers a cell: its light, then its red and blue.
+    let each = if kind == 1 { 12 } else { 4 };
+    let (head, rest) = left.split_at_checked(cells.checked_mul(each)?)?;
     *left = rest;
     if kind == 1 {
-        let light = head.as_chunks::<4>().0.iter();
+        let numbers = head.as_chunks::<4>().0.iter();
+        let mut light: Vec<f32> = numbers.map(|four| f32::from_le_bytes(*four)).collect();
+        let tint = light.split_off(cells).as_chunks::<2>().0.to_vec();
         return Some((
             name,
             Kept::Light(Cells {
                 cols: width as usize,
                 rows: height as usize,
-                light: light.map(|four| f32::from_le_bytes(*four)).collect(),
+                light,
+                tint,
             }),
         ));
     }

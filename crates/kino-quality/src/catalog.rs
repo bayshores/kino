@@ -260,7 +260,7 @@ pub static RULES: &[RuleSpec] = &[
         "flashing",
         Severity::Error,
         check_flashing,
-        "at most 3 flashes a second over a quarter of any 341x256 px block of the frame at 1024x768 (WCAG 2.3.1); moving texture averages out",
+        "at most 3 flashes a second, of brightness or of a strong red, over a quarter of any 341x256 px block of the frame at 1024x768 (WCAG 2.3.1); moving texture averages out",
         false,
         false,
         false,

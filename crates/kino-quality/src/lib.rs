@@ -4,6 +4,7 @@
 pub mod auto_fix;
 pub mod catalog;
 pub mod check_view;
+mod clip_flicker;
 mod counting;
 mod drawn_cuts;
 mod flashing;
@@ -36,6 +37,8 @@ pub use check_view::{
     CheckView, CheckViewOptions, DEFAULT_FPS, MAX_EVALUATIONS, create_check_view, has_text_changes,
     shown_text_at,
 };
+pub use clip_flicker::{ClipFlicker, FlickerScan, Unread};
+pub use flashing::luminance_transitions;
 pub use kept_pictures::PictureShelf;
 pub use level::{ALWAYS_RULES, LOOK_RULES, Level, STYLE_ERRORS, level_of};
 pub use made_share::{
@@ -43,8 +46,7 @@ pub use made_share::{
 };
 pub use pixels::{
     CachedFrameProvider, FrameProvider, RenderFrameRequest, RgbaFrame, brightness, content_share,
-    contrast_over, edge_share, frame_contrast, frame_diff, luma_spread, luminance_transitions,
-    slab_share,
+    contrast_over, edge_share, frame_contrast, frame_diff, luma_spread, slab_share,
 };
 pub use programs::{
     DrawnPace, ProbeStore, ProgramCost, ProgramFacts, ProgramReport, ProgramTime, drawn_cuts,

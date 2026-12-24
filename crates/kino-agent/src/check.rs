@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::AgentService;
 use crate::call_target::{call_scene, need_project, worked_on_scene};
 use crate::check_facts::{self, CheckFacts};
+use crate::clip_reading::{CHECK_READS, read_old_clips};
 use crate::final_judge::{Blocked, program_unchecked};
 use crate::kept_pictures::PictureFolder;
 use crate::refs::{assign_codes, code_of, ref_name};
@@ -1109,7 +1110,11 @@ pub(crate) async fn final_render_blockers(
     let media = StageMedia::new(svc.media());
     let mut fonts = FontRegistry::with_bundled();
     media.register_fonts(&mut fonts, doc);
-    let facts = check_facts::gather(svc, project_id, doc, &state, Some(&fonts));
+    let gather = || check_facts::gather(svc, project_id, doc, &state, Some(&fonts));
+    let mut facts = gather();
+    if !still && !only_known && read_old_clips(svc, doc, &[scene], &facts.old_clips, None).await {
+        facts = gather();
+    }
     // The original's gate reads the full check (pixels on) of this revision: the one `check`
     // kept, or a full check of the scene now. Without a graphics adapter, the data rules alone.
     let report = match svc.cached_full_check(project_id, rev, doc, &scene.id, fps, &facts) {
@@ -1465,7 +1470,20 @@ pub async fn handle_check(
             .get_or_init(|| crate::references::saved_loudness(&svc.config().data_dir, &state))
             .as_slice()
     };
-    let mut facts = check_facts::gather(svc, &project_id, &doc, &state, Some(&fonts)); // A settled brief has a deck by the time the video is checked (deck_unused counts it), and a
+    let flashes = (rule_filter.as_ref()).is_none_or(|rules| rules.iter().any(|r| r == "flashing"));
+    let gather = || check_facts::gather(svc, &project_id, &doc, &state, Some(&fonts));
+    let checked_scenes: Vec<&Scene> = match target_scene_id.as_deref() {
+        Some(sid) => doc.scenes.iter().filter(|s| s.id == sid).collect(),
+        None => doc.scenes.iter().collect(),
+    };
+    let mut facts = gather();
+    if want_pixels && flashes {
+        let (scenes, most) = (&checked_scenes, Some(CHECK_READS));
+        if read_old_clips(svc, &doc, scenes, &facts.old_clips, most).await {
+            facts = gather();
+        }
+    }
+    // A settled brief has a deck by the time the video is checked (deck_unused counts it), and a
     // picked deck variant's deck becomes the project's. A new deal is
     // saved in the call's one bookkeeping write (service.rs).
     let dealt = crate::deck_notes::deck_for(svc, &project_id, &doc, &state)
@@ -1494,10 +1512,6 @@ pub async fn handle_check(
         pixels: want_pixels,
         sample_fps: input.get("fps").and_then(Value::as_f64),
         reuse_still: true,
-    };
-    let checked_scenes: Vec<&Scene> = match target_scene_id.as_deref() {
-        Some(sid) => doc.scenes.iter().filter(|s| s.id == sid).collect(),
-        None => doc.scenes.iter().collect(),
     };
     // A full check hears each cut: the checked scenes' sound files get their waveform peaks
     // (`<file>.peaks`) when none are kept yet, for inspect cuts and the app's timeline.
@@ -1994,10 +2008,12 @@ pub async fn handle_check(
             lines.push(format!("  not applied {line}"));
         }
     }
-    // The findings an agent should read: not info (advice), unless the check named its rules.
+    // The findings an agent should read: not info (advice), unless the check named its rules or
+    // nobody looked there for flashing.
+    let told = |found: &Finding| found.rule == "flashing" || found.severity != Severity::Info;
     let shown: Vec<&Entry<'_>> = all
         .iter()
-        .filter(|e| rule_filter.is_some() || !matches!(e.finding.severity, Severity::Info))
+        .filter(|e| rule_filter.is_some() || told(e.finding))
         .collect();
     let (listed, more, left) = triage(&shown, MAX_FINDINGS);
     let auto_fixes = shown.iter().filter(|e| e.auto).count();

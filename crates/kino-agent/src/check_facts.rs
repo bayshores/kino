@@ -15,9 +15,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use kino_quality::{
     AskItem, BurnedTextData, BurnedWordFrame, BurnedWordLine, CheckContext, ClipDamage,
-    ClipLineSpec, DeckSpec, HouseMemoryEntry, HouseMoment, LengthSpec, MediaHolds, MediaSize,
-    ReferenceFingerprint, ReferenceHeard, ReferenceSpec, SavedLineSpec, SeenRefMoment,
-    SongBandHits, SoundFile, SourceShotSpan, StyleContext, TECHNIQUES,
+    ClipFlicker, ClipLineSpec, DeckSpec, HouseMemoryEntry, HouseMoment, LengthSpec, MediaHolds,
+    MediaSize, ReferenceFingerprint, ReferenceHeard, ReferenceSpec, SavedLineSpec, SeenRefMoment,
+    SongBandHits, SoundFile, SourceShotSpan, StyleContext, TECHNIQUES, Unread,
 };
 use kino_render_gpu::shot_detect::{DetectedShot, HoldPattern};
 use kino_schema::{BoardShot, Document, LayerType, Scene};
@@ -81,6 +81,9 @@ pub struct CheckFacts {
     pub media_names: BTreeMap<String, String>,
     pub cutouts: BTreeMap<String, String>,
     pub media_holds: BTreeMap<String, MediaHolds>,
+    /// Where each clip flashes by itself, and why nobody knows that of a clip.
+    pub clip_flicker: BTreeMap<String, ClipFlicker>,
+    pub unread_clips: BTreeMap<String, Unread>,
     pub media_damage: BTreeMap<String, ClipDamage>,
     pub burned_text: BTreeMap<String, BurnedTextData>,
     pub source_shots: BTreeMap<String, Vec<SourceShotSpan>>,
@@ -105,6 +108,9 @@ pub struct CheckFacts {
     /// check call only. Not serialized: its stamp counts in the fingerprint.
     #[serde(skip)]
     pub speech: BTreeMap<String, Vec<kino_quality::SpeechEntry>>,
+    /// The `unread_clips` that can still be read (clip_reading.rs).
+    #[serde(skip)]
+    pub old_clips: BTreeMap<String, kino_store::MediaRecord>,
     /// Saved band onset hits (`<file>.bands`) per scene and music layer id (`music_follow`).
     #[serde(skip)]
     pub song_bands: BTreeMap<String, BTreeMap<String, SongBandHits>>,
@@ -208,6 +214,8 @@ impl CheckFacts {
         ctx.media_names = self.media_names.clone().into_iter().collect();
         ctx.cutouts = self.cutouts.clone().into_iter().collect();
         ctx.media_holds = self.media_holds.clone().into_iter().collect();
+        ctx.clip_flicker = self.clip_flicker.clone().into_iter().collect();
+        ctx.unread_clips = self.unread_clips.clone().into_iter().collect();
         ctx.media_damage = self.media_damage.clone().into_iter().collect();
         ctx.burned_text = self.burned_text.clone().into_iter().collect();
         ctx.source_shots = self.source_shots.clone().into_iter().collect();
@@ -769,6 +777,7 @@ fn add_media_facts(svc: &AgentService, doc: &Document, facts: &mut CheckFacts) {
                 );
             }
             if is_video {
+                crate::clip_reading::add_flicker(&src, record, facts);
                 add_footage_facts(
                     &src,
                     &record.extra,

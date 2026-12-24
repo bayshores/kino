@@ -29,6 +29,7 @@ use crate::types::{
     StyleSpineBeat, TextEntrances,
 };
 use crate::waivers::{stale_waivers, waiver_for};
+use crate::{ClipFlicker, Unread};
 
 // ---------------------------------------------------------------- Test helpers
 
@@ -149,8 +150,8 @@ fn make_text_layer(
 fn make_timed_anim(
     id: &str,
     prop: &str,
-    from: f64,
-    to: f64,
+    from: impl Into<Value>,
+    to: impl Into<Value>,
     start: f64,
     end: f64,
     easing: &str,
@@ -162,8 +163,8 @@ fn make_timed_anim(
         "start": start,
         "duration": (end - start).max(0.01),
         "easing": easing,
-        "from": { prop: from },
-        "to": { prop: to },
+        "from": { prop: from.into() },
+        "to": { prop: to.into() },
         "enabled": true
     }))
     .expect("valid timed animation")
@@ -693,8 +694,15 @@ fn pixel_flashing_detects_strobe_over_3hz() {
             "linear",
         ));
     }
-    scene.layers.push(strobe_layer);
-    doc.scenes = vec![scene.clone()];
+    // The same with a color that changes in place of a strength.
+    let mut painted = strobe_layer.clone();
+    for (k, turn) in painted.animations.iter_mut().enumerate() {
+        let shades = ["#050505", "#fafafa"];
+        let (from, to) = (shades[k % 2], shades[1 - k % 2]);
+        let start = k as f64 * 0.1;
+        let name = format!("fl_{k}");
+        *turn = make_timed_anim(&name, "fill", from, to, start, start + 0.08, "linear");
+    }
 
     let strobe = FnFrameProvider {
         func: |_sid, t, w, h| {
@@ -713,13 +721,27 @@ fn pixel_flashing_detects_strobe_over_3hz() {
         sample_fps: Some(30.0),
         reuse_still: true,
     };
-    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
-    assert!(
-        rep.findings
-            .iter()
-            .any(|f| f.rule == "flashing" && f.severity == Severity::Error),
-        "expected flashing error"
-    );
+    // And with an effect that comes and goes.
+    let mut graded = strobe_layer.clone();
+    for (k, turn) in graded.animations.iter_mut().enumerate() {
+        *turn = serde_json::from_value(
+            json!({ "id": format!("fl_{k}"), "name": "", "kind": "effect",
+            "effect": "color-grade", "start": k as f64 * 0.2, "duration": 0.1, "enabled": true,
+            "easing": "linear", "from": {}, "to": {}, "parameters": { "brightness": 0.1 } }),
+        )
+        .expect("a grade");
+    }
+    for layer in [strobe_layer, painted, graded] {
+        scene.layers = vec![layer];
+        doc.scenes = vec![scene.clone()];
+        let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+        assert!(
+            rep.findings
+                .iter()
+                .any(|f| f.rule == "flashing" && f.severity == Severity::Error),
+            "expected flashing error"
+        );
+    }
 }
 
 #[test]
@@ -864,6 +886,159 @@ fn flashing_lists_every_place_and_the_layer_that_makes_it() {
     assert!(told.contains("s \"strobe\" 5 times"), "{told}");
     assert!(told.contains("quick cuts between \"shot"), "{told}");
     assert!(!found.item_ids.contains(&"ember".to_string()), "{found:?}");
+}
+
+#[test]
+fn a_clip_is_looked_at_where_its_own_light_turns_at_the_speed_it_plays() {
+    let (mut doc, mut scene) = make_doc_and_scene(4.0);
+    let mut clip = create_layer(LayerType::Video);
+    (clip.id, clip.src) = ("clip".to_string(), "/api/media/party.mp4".to_string());
+    (clip.width, clip.height, clip.media_source_duration) = (1920.0, 1080.0, 8.0);
+    // The file goes dark and light every quarter of a second: two flashes a second.
+    let mut found = |speed: f64| {
+        clip.media_speed = Some(speed);
+        scene.layers = vec![clip.clone()];
+        doc.scenes = vec![scene.clone()];
+        let draw = FnFrameProvider {
+            func: move |_sid, time, w, h| {
+                let turn = (time * speed * 4.0 + 1e-6).floor() as i64;
+                let v = if turn % 2 == 0 { 250 } else { 5 };
+                Ok(solid_frame(w, h, v, v, v, 255))
+            },
+        };
+        let mut ctx = CheckContext::new().with_frame_provider(&draw);
+        // Often enough only at double speed and more.
+        let mut places = std::array::from_fn(|_| vec![[0.0, 8.0]]);
+        places[0].clear();
+        ctx.clip_flicker.insert(clip.src.clone(), flicker(places));
+        let options = CheckOptions {
+            codes: Some(vec!["flashing".to_string()]),
+            sample_fps: Some(30.0),
+            ..CheckOptions::full()
+        };
+        let report = check_scene(&doc, &scene, &options, &ctx).unwrap();
+        (report.findings.iter())
+            .filter_map(|finding| finding.item_id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(found(1.0).is_empty());
+    assert_eq!(found(2.0), ["clip"]);
+}
+
+fn flicker(places: [Vec<[f64; 2]>; 5]) -> ClipFlicker {
+    ClipFlicker { version: 1, places }
+}
+
+/// A small film with one clip over all of it, whose file turns often all along, and what the check
+/// says of flashing when the picture is light or dark as `lit(second)` says.
+fn restless(
+    long: f64,
+    extra: Option<Layer>,
+    lit: impl Fn(f64) -> bool + Send + Sync,
+) -> Vec<Finding> {
+    let (mut doc, mut scene) = make_doc_and_scene(long);
+    (scene.width, scene.height) = (64.0, 36.0);
+    let mut clip = create_layer(LayerType::Video);
+    (clip.id, clip.src) = ("clip".to_string(), "/api/media/party.mp4".to_string());
+    (clip.x, clip.y, clip.width, clip.height) = (0.0, 0.0, 64.0, 36.0);
+    clip.media_source_duration = long;
+    scene.layers = vec![clip];
+    scene.layers.extend(extra);
+    doc.scenes = vec![scene.clone()];
+    let draw = FnFrameProvider {
+        func: move |_sid, time, w, h| {
+            let v = if lit(time) { 250 } else { 5 };
+            Ok(solid_frame(w, h, v, v, v, 255))
+        },
+    };
+    let mut ctx = CheckContext::new().with_frame_provider(&draw);
+    let all = std::array::from_fn(|_| vec![[0.0, long]]);
+    ctx.clip_flicker
+        .insert("/api/media/party.mp4".to_string(), flicker(all));
+    let options = CheckOptions {
+        codes: Some(vec!["flashing".to_string()]),
+        sample_fps: Some(30.0),
+        ..CheckOptions::full()
+    };
+    let report = check_scene(&doc, &scene, &options, &ctx).unwrap();
+    report.findings
+}
+
+/// A layer over the small film that blinks ten times a second from `from` to `to`.
+fn blinker(from: f64, to: f64) -> Layer {
+    let mut lamp = create_layer(LayerType::Rectangle);
+    lamp.id = "lamp".to_string();
+    (lamp.x, lamp.y, lamp.width, lamp.height) = (0.0, 0.0, 64.0, 36.0);
+    for k in 0..((to - from) * 10.0) as u32 {
+        let (at, on) = (from + f64::from(k) * 0.1, f64::from(k % 2));
+        let name = format!("l{k}");
+        let blink = make_timed_anim(&name, "opacity", on, 1.0 - on, at, at + 0.02, "linear");
+        lamp.animations.push(blink);
+    }
+    lamp
+}
+
+#[test]
+fn a_file_nobody_read_is_named_once() {
+    let (mut doc, mut scene) = make_doc_and_scene(70.0);
+    (scene.width, scene.height) = (64.0, 36.0);
+    scene.layers = (0..3)
+        .map(|shot| {
+            let mut clip = create_layer(LayerType::Video);
+            clip.id = format!("shot{shot}");
+            (clip.name, clip.src) = (clip.id.clone(), "/api/media/party.mp4".to_string());
+            (clip.x, clip.y, clip.width, clip.height) = (0.0, 0.0, 64.0, 36.0);
+            (clip.media_source_duration, clip.opacity) = (70.0, 0.0);
+            let starts = 62.0 + f64::from(shot);
+            let cut = make_timed_anim("in", "opacity", 0.0, 1.0, starts, starts + 0.01, "linear");
+            clip.animations.push(cut);
+            clip
+        })
+        .collect();
+    doc.scenes = vec![scene.clone()];
+    let draw = FnFrameProvider {
+        func: |_sid, _time, w, h| Ok(solid_frame(w, h, 9, 9, 9, 255)),
+    };
+    let mut ctx = CheckContext::new().with_frame_provider(&draw);
+    ctx.unread_clips
+        .insert("/api/media/party.mp4".to_string(), Unread::TooLong);
+    let options = CheckOptions {
+        codes: Some(vec!["flashing".to_string()]),
+        sample_fps: Some(30.0),
+        ..CheckOptions::full()
+    };
+    let found = check_scene(&doc, &scene, &options, &ctx).unwrap().findings;
+    let told = "clip \"shot0\", because it's too long. You use it in 3 shots, first at 1:02. Watch";
+    assert!(
+        found.len() == 1 && found[0].message.contains(told),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_restless_clip_is_read_once_and_whole() {
+    let strobe = |time: f64| (time * 8.0 + 1e-6).floor() as i64 % 2 == 0;
+    // A lamp that blinks and changes nothing does not use up the pictures of the clip.
+    let late = move |time: f64| (30.0..34.0).contains(&time) && strobe(time);
+    let found = restless(39.0, Some(blinker(0.0, 20.0)), late);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].at.is_some_and(|at| (29.8..30.5).contains(&at)));
+    // A lamp over a part of a clip that flashes all along does not hide the rest of it.
+    let found = restless(4.0, Some(blinker(1.0, 2.2)), strobe);
+    let told = &found[0].message;
+    assert!(told.contains("from 0") && found.len() == 1, "{told}");
+    // Longer than one check reads: it says what nobody looked at, once for a file in two layers.
+    let mut again = create_layer(LayerType::Video);
+    (again.name, again.src) = ("again".to_string(), "/api/media/party.mp4".to_string());
+    (again.x, again.y, again.width, again.height) = (0.0, 0.0, 64.0, 36.0);
+    again.media_source_duration = 60.0;
+    let found = restless(60.0, Some(again), |_| true);
+    let told = &found[0];
+    assert!(
+        found.len() == 1 && told.severity == Severity::Info,
+        "{told:?}"
+    );
+    assert!(told.message.contains("from 40 to 60 s"), "{told:?}");
 }
 
 #[test]

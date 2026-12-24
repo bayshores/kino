@@ -18,7 +18,9 @@ use kino_render_gpu::fit::svg_size;
 use kino_render_gpu::gif_codec::GifDecoder;
 use kino_render_gpu::lut::{CubeLutKind, parse_cube_lut};
 use kino_render_gpu::raster_cache::decode_image_to_rgba;
-use kino_render_gpu::shot_detect::{DetectedShot, ShotDetectionOptions, find_shots_telling};
+use kino_render_gpu::shot_detect::{
+    DetectedShot, ShotDetectionOptions, ShotDetectionResult, find_shots_telling,
+};
 use kino_schema::MAX_UPLOAD_BYTES;
 use kino_store::{MediaLibrary, MediaRecord};
 use kino_text::{FontRegistrationMetadata, FontRegistry};
@@ -518,6 +520,21 @@ fn measure(
     Ok(facts.into_iter().collect())
 }
 
+/// What a scan of a clip's pictures leaves in its media record.
+pub(crate) fn shot_facts(found: &ShotDetectionResult) -> Map<String, Value> {
+    let mut holds = json!(found.holds);
+    holds["fps"] = json!(found.fps);
+    [
+        ("shots", json!(found.shots)),
+        ("holds", holds),
+        ("shotsFound", json!(found.found)),
+        ("flicker", json!(found.flicker)),
+    ]
+    .map(|(name, value)| (name.to_string(), value))
+    .into_iter()
+    .collect()
+}
+
 /// Shots help the agent cut, but a clip plays without them: a failure is kept as a fact.
 fn add_shots(
     facts: &mut Map<String, Value>,
@@ -534,13 +551,7 @@ fn add_shots(
         crate::import_jobs::tell("looking for its cuts", seen as u64, frames as u64);
     };
     match find_shots_telling(ffmpeg, path, options, looked) {
-        Ok(found) => {
-            let mut holds = json!(found.holds);
-            holds["fps"] = json!(found.fps);
-            facts.insert("shots".into(), json!(found.shots));
-            facts.insert("holds".into(), holds);
-            facts.insert("shotsFound".into(), json!(found.found));
-        }
+        Ok(found) => facts.extend(shot_facts(&found)),
         Err(error) => {
             let reason = error.to_string();
             let line = reason.lines().next().unwrap_or("unknown reason");

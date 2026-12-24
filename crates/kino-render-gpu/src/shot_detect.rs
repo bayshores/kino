@@ -1,7 +1,7 @@
 //! Streaming low-resolution grayscale frame shot detector
 //! (version 5: `scdet`/MAD cut detection, dip-to-black detection, flash merging, seam flashes,
 //! too-short shot merging, shot edge detection, residual montage picture-change detection,
-//! and held-frame / camera-drift pattern analysis).
+//! held-frame / camera-drift pattern analysis, and where the clip flashes by itself).
 
 use std::io::Read;
 use std::path::Path;
@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Instant;
 
+use kino_quality::{ClipFlicker, FlickerScan};
 use serde::{Deserialize, Serialize};
 
 use crate::ffmpeg_pipe::{BACKGROUND_THREADS, lower_priority};
@@ -51,6 +52,10 @@ pub const MAX_VIDEO_SECONDS: f64 = 20.0 * 60.0;
 pub const MAX_VIDEO_FRAMES: usize = 72_000;
 /// Shot-detector algorithm version matching `SHOTS_VERSION = 5`.
 pub const SHOTS_VERSION: u32 = 5;
+/// Bytes per frame of the FFmpeg pipe: the gray thumbnail on black, over the color picture that
+/// [`FlickerScan`] reads.
+const PIPE_ROW: usize = FlickerScan::WIDTH * 3;
+const PIPE_BYTES: usize = PIPE_ROW * (THUMBNAIL_HEIGHT + FlickerScan::HEIGHT);
 /// Mean difference below which consecutive frames count as one held drawing.
 pub const HOLD_DIFF: f64 = 0.5;
 const STEP_FRAMES: usize = 4;
@@ -119,6 +124,9 @@ pub struct ShotDetectionResult {
     pub found: ShotDetectionStats,
     pub holds: HoldPattern,
     pub fps: f64,
+    /// Where it flashes by itself; `None` for frames that were not read from a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flicker: Option<ClipFlicker>,
 }
 
 /// Raw per-frame observations collected during streaming decode or FFmpeg `scdet` pass.
@@ -345,8 +353,11 @@ pub fn find_shots_telling(
         )));
     }
     let file_path = file_path.as_ref();
+    let (wide, high) = (FlickerScan::WIDTH, FlickerScan::HEIGHT);
     let vf = format!(
-        "scale={ANALYSIS_WIDTH}:-2,scdet=threshold={SCDET_THRESHOLD},metadata=mode=print:key=lavfi.scd.score,scale={THUMBNAIL_WIDTH}:{THUMBNAIL_HEIGHT}:flags=area,format=gray"
+        "scale={ANALYSIS_WIDTH}:-2,scdet=threshold={SCDET_THRESHOLD},metadata=mode=print:key=lavfi.scd.score,split[a][b];\
+         [a]scale={THUMBNAIL_WIDTH}:{THUMBNAIL_HEIGHT}:flags=area,format=gray,format=rgb24,pad={wide}:{THUMBNAIL_HEIGHT}[gray];\
+         [b]scale={wide}:{high}:flags=area,format=rgb24[color];[gray][color]vstack"
     );
 
     let mut command = Command::new(&config.ffmpeg_path);
@@ -392,22 +403,30 @@ pub fn find_shots_telling(
         text
     });
 
-    let max_bytes = options.max_frames.saturating_mul(THUMBNAIL_BYTES);
     let mut thumbnails = Vec::new();
-    let mut chunk = [0u8; 16 * 1024];
+    let mut flicker = FlickerScan::default();
+    let mut picture = Vec::with_capacity(PIPE_BYTES);
     let mut too_long = false;
     loop {
-        let n = stdout.read(&mut chunk)?;
-        if n == 0 {
+        picture.clear();
+        (&mut stdout)
+            .take(PIPE_BYTES as u64)
+            .read_to_end(&mut picture)?;
+        if picture.len() < PIPE_BYTES {
             break;
         }
-        if thumbnails.len() + n > max_bytes {
+        let seen = thumbnails.len() / THUMBNAIL_BYTES;
+        if seen == options.max_frames {
             too_long = true;
             let _ = child.kill();
             break;
         }
-        thumbnails.extend_from_slice(&chunk[..n]);
-        looked(thumbnails.len() / THUMBNAIL_BYTES);
+        let (gray, color) = picture.split_at(PIPE_ROW * THUMBNAIL_HEIGHT);
+        for row in gray.as_chunks::<PIPE_ROW>().0 {
+            thumbnails.extend(row.iter().step_by(3).take(THUMBNAIL_WIDTH));
+        }
+        flicker.push(color);
+        looked(seen + 1);
     }
 
     let status = child.wait()?;
@@ -438,7 +457,9 @@ pub fn find_shots_telling(
             "FFmpeg decoded no frames from this file.".to_string(),
         ));
     }
-    shots_from_run(&run, options, started.elapsed().as_millis() as u64)
+    let mut found = shots_from_run(&run, options, started.elapsed().as_millis() as u64)?;
+    found.flicker = Some(flicker.finish(&run.times));
+    Ok(found)
 }
 
 /// Parse `frame:N pts:... pts_time:T` and `lavfi.scd.score=S` lines from FFmpeg stderr.
@@ -1112,6 +1133,7 @@ pub fn shots_from_run(
         found,
         holds,
         fps,
+        flicker: None,
     })
 }
 
