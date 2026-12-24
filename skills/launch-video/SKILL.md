@@ -83,8 +83,8 @@ Two tests before you build:
 - Sound that belongs to what is seen, and an end that is an end, not a cut-off song.
 
 **Music is a real song by a musician.** Never write the music yourself as code: you cannot hear it.
-`make_sound` is for the sounds of things on screen. Choose the song before you time the film, because
-its beats decide when things happen (the kino skill's soundtrack reference):
+Choose the song before you time the film, because its beats decide when things happen (the kino
+skill's soundtrack reference). A song laid under a finished film never fits it:
 
 1. Search 3 or more styles that suit the project, with a clear beat, and `measure` 4 songs or more,
    each right after the search that found it: a project keeps 24, and unmeasured ones leave first.
@@ -92,11 +92,18 @@ its beats decide when things happen (the kino skill's soundtrack reference):
    about (`fit_music` with `payoff` and `drop`). The song's last hit comes while the name holds, then
    rings out: send the edit on `check`'s `ending:` line. A song that stops in the middle of a bar
    sounds like a mistake.
-3. When a person can answer, let them hear 3 different ones (`notes {action:"ask"}` with a
+3. The song follows the idea: its quiet part under the close look, its return on the payoff, more of
+   it as more appears on screen.
+4. When a person can answer, let them hear 3 different ones (`notes {action:"ask"}` with a
    `{song:"<id>"}` in each option, in the kino skill's stops reference) and build with their pick.
    When nobody can, name the 3 in the last message and say that nobody has listened.
-4. Only a song that is public domain, CC0 or CC BY, with its credit (`{op:"credit"}`). Not NC, ND or
+5. Only a song that is public domain, CC0 or CC BY, with its credit (`{op:"credit"}`). Not NC, ND or
    SA: they forbid selling, cutting it to a picture, or any other license on the video.
+
+**Effects are recordings of the thing seen**: a board that flips gets a real split-flap board, a typed
+name real keys (`library {topic:"sounds", name:"commons", search:"<the thing>"}`). One per visible
+move, on its frame, and it stops when the picture stops. A whoosh, thud or wind written in `make_sound`
+sounds cheap: keep that for a sound nobody can have recorded.
 
 No claims the project's own files do not make. When they give an old install command, show the address
 instead. No "fastest" or "best" without its number and its source.
