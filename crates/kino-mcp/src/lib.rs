@@ -1113,4 +1113,69 @@ mod tests {
         assert_eq!(claude_image_size(1920, 1080, true), (1920, 1080));
         assert_eq!(estimate_image_tokens(1, 1, true), 1);
     }
+
+    /// The person answers a kino question where their agent runs: kino makes the call itself, the
+    /// agent's call waits meanwhile without holding up others, and an answer in the kino app
+    /// closes the question here.
+    #[tokio::test]
+    async fn a_question_is_answered_in_the_agents_app_or_closed_from_kinos() {
+        let dir = TempDir::new("kino-mcp-question");
+        let service = AgentService::open(ServiceConfig::new(dir.path())).expect("open");
+        let service = Arc::new(service);
+        let (mut client, handle) = TestClient::spawn(service.clone(), default_options());
+        let capabilities = json!({ "capabilities": { "elicitation": {} } });
+        client.request("initialize", capabilities).await;
+        let store = service.store();
+        let made = async || {
+            let project = store
+                .create_project(kino_schema::create_document(), None)
+                .await;
+            let id = project.expect("project").document.id;
+            let args = json!({ "action": "archive", "id": id });
+            (id, json!({ "name": "project", "arguments": args }))
+        };
+        let there = async |id: &str| {
+            let project = store.get_project(id).await.expect("read");
+            project.is_some_and(|p| p.trashed_at.is_none())
+        };
+
+        let (id, delete) = made().await;
+        let (call, asked) = client.request("tools/call", delete).await;
+        assert_eq!(asked["method"], "elicitation/create", "{asked}");
+        assert!(there(&id).await);
+        // Other messages go on while it waits.
+        let (ping, pong) = client.request("ping", json!({})).await;
+        assert_eq!(pong["id"], ping);
+        let yes = json!({ "jsonrpc": "2.0", "id": asked["id"], "result": { "action": "accept", "content": {} } });
+        client.send_raw(&yes.to_string()).await;
+        let answer = client.read_json().await;
+        assert_eq!(answer["id"], call);
+        assert!(answer.to_string().contains("allowed it, here"), "{answer}");
+        assert!(!there(&id).await, "{answer}");
+
+        // Closed without an answer: nothing changes, and it still waits in the kino app.
+        let (id, delete) = made().await;
+        let (call, asked) = client.request("tools/call", delete).await;
+        let no = json!({ "jsonrpc": "2.0", "id": asked["id"], "result": { "action": "cancel" } });
+        client.send_raw(&no.to_string()).await;
+        let answer = client.read_json().await;
+        assert_eq!(answer["id"], call);
+        assert!(answer.to_string().contains("awaiting_approval"), "{answer}");
+        assert!(answer.to_string().contains("without an answer"), "{answer}");
+        assert!(there(&id).await);
+
+        // Answered in the kino app: the question goes, the call ends.
+        let (id, delete) = made().await;
+        let (call, asked) = client.request("tools/call", delete).await;
+        let refuse = json!({ "project": id, "action": "reject", "id": "Q3" });
+        let click = kino_agent::CallerContext::for_channel("desktop");
+        let done = service.call(ToolVerb::Notes, refuse, click).await;
+        assert!(done.expect("click").ok);
+        let gone = client.read_json().await;
+        assert_eq!(gone["method"], "notifications/cancelled");
+        assert_eq!(gone["params"]["requestId"], asked["id"]);
+        assert_eq!(client.read_json().await["id"], call);
+        assert!(there(&id).await);
+        client.shutdown(handle).await;
+    }
 }

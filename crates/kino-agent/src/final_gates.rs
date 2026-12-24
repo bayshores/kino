@@ -309,6 +309,11 @@ fn gates_of(
     if list_for == ListFor::Still {
         gates.retain(|gate| matches!(gate.code, "stops_open" | "check_failed"));
     }
+    // In auto mode the order of work is advice; the render's receipt says what was left out.
+    if settings.is_auto() {
+        let advice = ["needs_open", "needs_unchecked", "reference_needed"];
+        gates.retain(|gate| !advice.contains(&gate.code));
+    }
     Ok(gates)
 }
 
@@ -333,6 +338,7 @@ fn check_gate(
         }
     };
     let codes = crate::refs::assign_codes(&state.codes, doc, &Default::default());
+    let real = !still && crate::critique::real_edit(state, doc);
     let mut blocking = 0;
     let mut rules: Vec<String> = Vec::new();
     let mut fixable: Option<Vec<Value>> = None;
@@ -342,14 +348,25 @@ fn check_gate(
             Some(report) => report,
             None => svc.cached_data_check(project_id, revision, doc, scene, None, facts)?,
         };
-        for finding in check_blockers(&report, state, doc, still) {
-            blocking += 1;
+        let found = check_blockers(&report, state, doc, still);
+        // What had its try goes out with the final, so it is no step left.
+        let nobody = crate::final_tries::Anyway {
+            approved: None,
+            own: false,
+        };
+        let at = (scene.id.as_str(), revision);
+        let found = found.into_iter().cloned().collect();
+        let judged = crate::final_tries::judge(state, &nobody, at, found, real);
+        blocking += judged.stops.len();
+        for finding in &judged.stops {
             if !rules.contains(&finding.rule) {
                 rules.push(finding.rule.clone());
             }
         }
         if fixable.is_none() {
-            fixable = crate::check::first_fixable_error(&report, &codes);
+            let mut open = report;
+            open.findings = judged.stops;
+            fixable = crate::check::first_fixable_error(&open, &codes);
         }
     }
     if blocking == 0 {

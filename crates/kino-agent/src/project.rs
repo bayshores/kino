@@ -431,9 +431,9 @@ async fn action_delete(
         .map(|p| p.document.name.clone())
         .unwrap_or_default();
     let summary = if permanent {
-        format!("deleting {project_id} ('{name}') forever")
+        format!("Delete the project \"{name}\" forever? It cannot come back.")
     } else {
-        format!("archiving {project_id} ('{name}')")
+        format!("Move the project \"{name}\" to the trash?")
     };
     let asks = vec![
         crate::approvals::ask("delete-project", summary, None)
@@ -535,16 +535,17 @@ pub(crate) async fn action_share(
             ));
         }
     };
-    if svc
-        .store()
-        .get_project_readonly(&project_id)
-        .await?
-        .is_none()
-    {
+    let Some(shared) = svc.store().get_project_readonly(&project_id).await? else {
         return Err(AgentError::NotFound(format!(
             "Project \"{project_id}\" not found."
         )));
-    }
+    };
+    let name = &shared.document.name;
+    let can = if role_name == "view" {
+        "watch"
+    } else {
+        role_name
+    };
     let Some(origin) = server_origin(&svc.config().data_dir) else {
         return Err(AgentError::InvalidInput(
             "Share links need the kino app open (its local server makes the link work).".into(),
@@ -553,7 +554,7 @@ pub(crate) async fn action_share(
     let asks = vec![
         crate::approvals::ask(
             "share-link",
-            format!("a {role_name} link to {project_id}"),
+            format!("Make a link to \"{name}\"? Anyone who has it can {can}."),
             None,
         )
         .with_facts(json!({ "role": role_name })),
@@ -581,11 +582,6 @@ pub(crate) async fn action_share(
         .collect();
     let created = svc.shares().create(&project_id, role, &label).await?;
     let url = format!("{origin}/s/{}", created.token);
-    let can = if role_name == "view" {
-        "watch"
-    } else {
-        role_name
-    };
     let grant = created.grant.id;
     Ok(ToolResponse::ok(
         json!({ "url": url, "role": role_name, "grant": grant }),
@@ -684,7 +680,7 @@ async fn large_import(
     };
     let shown: String = shown.chars().take(80).collect();
     let said = (size as f64 / 1024.0 / 1024.0).round();
-    let summary = format!("importing {shown} ({said} MB, over {megabytes} MB)");
+    let summary = format!("Import {shown}? It is {said} MB, over {megabytes} MB, your limit.");
     if let Some(waiting) = crate::approvals::approval_for(
         svc,
         caller,

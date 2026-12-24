@@ -198,7 +198,7 @@ fn prune_spill_dir_with_limits(dir: &Path, max_files: usize, max_bytes: u64) {
     }
 }
 
-fn truncate_chars_utf8(text: &str, max_chars: usize) -> &str {
+pub(crate) fn truncate_chars_utf8(text: &str, max_chars: usize) -> &str {
     if text.chars().count() <= max_chars {
         return text;
     }
@@ -447,6 +447,9 @@ pub async fn dispatch(
     }
 
     let mut resp = result?;
+    crate::signal::attach(&mut resp);
+    let changes = is_mutating_call(verb, &input);
+    let stop_note = crate::attention::StopNote::of(&resp, verb, &caller, changes);
 
     // 4. Determine effective project ID (e.g. project create/open may return a project ID in data).
     let effective_pid = resp
@@ -470,13 +473,11 @@ pub async fn dispatch(
             .map(String::from);
         let ok_flag = resp.ok;
         // An allowed call runs with no agent reading its answer: the lines wait for the agent.
-        let drains_inbox = !matches!(caller.channel.as_str(), "desktop" | "approved");
+        let drains_inbox = !crate::notes::by_person(&caller) && caller.channel != "approved";
         // References an inspire search found, kept on the turn for the app's live view.
-        let inspire_found = if matches!(verb, ToolVerb::Library) {
-            crate::inspire::found_entry(&input, &resp.data)
-        } else {
-            None
-        };
+        let inspire_found = (verb == ToolVerb::Library)
+            .then(|| crate::inspire::found_entry(&input, &resp.data))
+            .flatten();
         // An agent's inspire search or read, kept for the compare step (the person's are not).
         let keeps_compare = matches!(verb, ToolVerb::Library)
             && resp.ok
@@ -532,6 +533,7 @@ pub async fn dispatch(
                     obj.insert("updatedAt".to_string(), json!(Utc::now().to_rfc3339()));
                 }
 
+                stop_note.keep(draft);
                 if let Some(fid) = &focus_update {
                     draft.extra.insert("focus".to_string(), json!(fid));
                 }

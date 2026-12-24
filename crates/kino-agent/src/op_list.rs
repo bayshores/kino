@@ -56,10 +56,13 @@ const OPS: &[(Runner, &[&str])] = &[
             "apply_look",
         ],
     ),
-    (Runner::Layout, &["align", "distribute", "stack", "fit"]),
+    (
+        Runner::Layout,
+        &["place", "align", "snap", "distribute", "stack", "fit"],
+    ),
     (
         Runner::Block,
-        &["deal_deck", "place", "doodle", "splatter", "hatch", "pen"],
+        &["deal_deck", "doodle", "splatter", "hatch", "pen"],
     ),
     (
         Runner::Reach,
@@ -235,6 +238,7 @@ const LAYERS_NAMED: &[(LayersNamed, &[&str])] = &[
         &[
             "place",
             "align",
+            "snap",
             "distribute",
             "stack",
             "fit",

@@ -165,7 +165,7 @@
   "crates/kino-agent/src/cutout_op.rs": 4800,
   "crates/kino-agent/src/deck_notes.rs": 1300,
   "crates/kino-agent/src/deck_variant.rs": 2200,
-  "crates/kino-agent/src/edit.rs": 2600,
+  "crates/kino-agent/src/edit.rs": 2500,
   "crates/kino-agent/src/explore.rs": 1200,
   "crates/kino-agent/src/font_catalog.rs": 1400,
   "crates/kino-agent/src/font_like.rs": 1700,
@@ -310,7 +310,7 @@
   "crates/kino-ui/src/new_video.rs": 2300,
   "crates/kino-ui/src/overlays.rs": 1800,
   "crates/kino-ui/src/settings_panels.rs": 1800,
-  "crates/kino-ui/src/shell.rs": 8000,
+  "crates/kino-ui/src/shell.rs": 7900,
   "crates/kino-ui/src/stage.rs": 1400,
   "crates/kino-ui/src/state.rs": 2800,
   "crates/kino-ui/src/timeline.rs": 2400

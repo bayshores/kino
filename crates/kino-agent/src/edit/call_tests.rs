@@ -269,6 +269,21 @@ async fn edit_retry_applies_fix_by_op_number() {
         )
         .await;
     assert!(alone.is_err());
+
+    // The whole edit sent again beside its code replaces it: no layer is made twice.
+    let whole = |x: Value| {
+        json!([{ "op": "add_layer", "layerType": "rectangle", "name": "Once",
+            "properties": { "x": x, "y": 10, "width": 20, "height": 20 } }])
+    };
+    let bad = edit_call(&svc, json!({ "project": pid, "ops": whole(json!("left")) })).await;
+    assert!(!bad.ok, "{}", bad.text);
+    let sent = json!({ "project": pid, "retry": bad.data["retryId"],
+        "fix": { "0": { "properties": { "x": 10 } } }, "ops": whole(json!(10)) });
+    let again = edit_call(&svc, sent).await;
+    assert!(again.ok, "{}", again.text);
+    let entry = svc.store().get_project(&pid).await.unwrap().unwrap();
+    let layers = &entry.document.scenes[0].layers;
+    assert_eq!(layers.iter().filter(|l| l.name == "Once").count(), 1);
 }
 
 #[tokio::test]

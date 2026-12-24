@@ -516,7 +516,13 @@ fn op_own_fields(op_type: &str) -> Option<&'static [&'static str]> {
         "delete_scene" | "delete_layer" | "remove_mask" | "ungroup_layer" => &[],
         "delete_animation" => &["pair"],
         "align_layers" => &["align"],
+        // around to follow are named so that place itself says they are not built.
+        "place" => &[
+            "below", "above", "left_of", "right_of", "gap", "align", "offset", "slot", "in",
+            "valign", "around", "side", "on", "of", "at", "follow",
+        ],
         "align" => &["to", "within"],
+        "snap" => &["to", "reach"],
         "distribute" => &["axis", "within"],
         "stack" => &["direction", "gap", "slot", "align"],
         "fit" => &["into"],

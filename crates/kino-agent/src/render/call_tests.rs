@@ -35,7 +35,7 @@ async fn final_render_waits_for_open_findings_then_writes_captions_and_credits()
         .await
         .expect("held render");
     assert!(!held.ok && held.text.contains("type_min"), "{}", held.text);
-    let fix = r#"edit {"ops":[{"op":"update_layer","layerId":"L2","properties":{"fontSize":6.0,"#;
+    let fix = r#"edit {"ops":[{"op":"update_layer","layerId":"L2","properties":{"fontSize":6.0"#;
     assert!(
         held.text.contains(&format!("(type_min): {fix}")),
         "{}",
@@ -110,7 +110,7 @@ async fn final_render_waits_for_open_findings_then_writes_captions_and_credits()
     .await
     .expect("contrast gate");
     assert!(
-        bad_gate.as_deref().is_some_and(|m| m.contains("contrast")),
+        bad_gate.as_ref().is_some_and(|b| b.names("contrast")),
         "expected contrast to block final render, got {bad_gate:?}"
     );
     // Another process, as each call of the command line is, reads what this check found.
@@ -128,7 +128,7 @@ async fn final_render_waits_for_open_findings_then_writes_captions_and_credits()
     .await
     .expect("the kept check");
     assert!(
-        known.as_deref().is_some_and(|m| m.contains("contrast")),
+        known.as_ref().is_some_and(|b| b.names("contrast")),
         "{known:?}"
     );
 
@@ -168,9 +168,7 @@ async fn final_render_waits_for_open_findings_then_writes_captions_and_credits()
         )
         .await
         .expect("program gate");
-        let named = gate
-            .as_deref()
-            .is_some_and(|words| words.contains("program"));
+        let named = gate.as_ref().is_some_and(|b| b.names("program"));
         let drawn = kino_render_gpu::GpuCompositor::new().is_ok();
         assert_eq!(named, holds || !drawn, "{code}: {gate:?}");
     }
