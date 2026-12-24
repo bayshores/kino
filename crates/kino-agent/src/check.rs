@@ -22,6 +22,7 @@ use crate::call_target::{call_scene, need_project, worked_on_scene};
 use crate::check_facts::{self, CheckFacts};
 use crate::final_judge::{Blocked, program_unchecked};
 use crate::kept_pictures::PictureFolder;
+use crate::library_media::scanned_facts;
 use crate::refs::{assign_codes, code_of, ref_name};
 use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
@@ -1109,7 +1110,12 @@ pub(crate) async fn final_render_blockers(
     let media = StageMedia::new(svc.media());
     let mut fonts = FontRegistry::with_bundled();
     media.register_fonts(&mut fonts, doc);
-    let facts = check_facts::gather(svc, project_id, doc, &state, Some(&fonts));
+    let gather = || check_facts::gather(svc, project_id, doc, &state, Some(&fonts));
+    let facts = if still || only_known {
+        gather()
+    } else {
+        scanned_facts(svc, gather).await
+    };
     // The original's gate reads the full check (pixels on) of this revision: the one `check`
     // kept, or a full check of the scene now. Without a graphics adapter, the data rules alone.
     let report = match svc.cached_full_check(project_id, rev, doc, &scene.id, fps, &facts) {
@@ -1465,7 +1471,14 @@ pub async fn handle_check(
             .get_or_init(|| crate::references::saved_loudness(&svc.config().data_dir, &state))
             .as_slice()
     };
-    let mut facts = check_facts::gather(svc, &project_id, &doc, &state, Some(&fonts)); // A settled brief has a deck by the time the video is checked (deck_unused counts it), and a
+    let flashes = (rule_filter.as_ref()).is_none_or(|rules| rules.iter().any(|r| r == "flashing"));
+    let gather = || check_facts::gather(svc, &project_id, &doc, &state, Some(&fonts));
+    let mut facts = if want_pixels && flashes {
+        scanned_facts(svc, gather).await
+    } else {
+        gather()
+    };
+    // A settled brief has a deck by the time the video is checked (deck_unused counts it), and a
     // picked deck variant's deck becomes the project's. A new deal is
     // saved in the call's one bookkeeping write (service.rs).
     let dealt = crate::deck_notes::deck_for(svc, &project_id, &doc, &state)

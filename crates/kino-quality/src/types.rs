@@ -1439,6 +1439,8 @@ pub struct CheckContext<'a> {
     pub cutouts: HashMap<String, String>,
     pub media_names: HashMap<String, String>,
     pub media_holds: HashMap<String, MediaHolds>,
+    /// The file seconds at which each clip's own light or red turns often ([`crate::ClipFlicker`]).
+    pub clip_flicker: HashMap<String, Vec<f64>>,
     pub speech: Vec<SpeechEntry>,
     /// The lines the scene's clips say (reference_range's voice row names them in its fix).
     pub clip_lines: Vec<ClipLineSpec>,

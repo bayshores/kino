@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 
+use crate::check_facts::CheckFacts;
 use crate::{AgentError, AgentService, ToolResponse};
 use kino_store::MediaRecord;
 
@@ -278,6 +279,11 @@ fn current(record: &MediaRecord) -> bool {
     held && version >= u64::from(kino_render_gpu::shot_detect::SHOTS_VERSION)
 }
 
+/// A clip an older finder read, or none yet, that FFmpeg has not failed on.
+pub(crate) fn needs_scan(record: &MediaRecord) -> bool {
+    !current(record) && !record.extra.contains_key("shotsError")
+}
+
 /// `fileShots` for a video of the library: the shots kept with its
 /// record, or, for a video imported before kino found shots (or by an older finder), the shots
 /// found now and kept in its record, so this runs once a file. A failure is kept too
@@ -327,20 +333,15 @@ pub(crate) async fn file_shots(svc: &AgentService, record: &MediaRecord) -> Resu
     let found = rx.await.map_err(|error| error.to_string())?;
     let (fields, answer) = match found {
         Ok(found) => {
-            let mut holds = json!(found.holds);
-            holds["fps"] = json!(found.fps);
-            let shots = json!(found.shots);
-            let fields = vec![
-                ("shots", shots.clone()),
-                ("holds", holds),
-                ("shotsFound", json!(found.found)),
-            ];
+            let fields = crate::media_import::shot_facts(&found);
+            let shots = fields["shots"].clone();
             (fields, Ok(shots))
         }
         Err(error) => {
             let line = first_error_line(&error);
             let answer = known.ok_or_else(|| shots_error_reason(&line));
-            (vec![("shotsError", json!(line))], answer)
+            let failed = [("shotsError".to_string(), json!(line))];
+            (serde_json::Map::from_iter(failed), answer)
         }
     };
     // Not kept (a record that cannot be written): this answer still says them, the next call
@@ -349,13 +350,25 @@ pub(crate) async fn file_shots(svc: &AgentService, record: &MediaRecord) -> Resu
         .media()
         .update_record(&record.id, |now| {
             let mut next = now.clone();
-            for (key, value) in fields {
-                next.extra.insert(key.to_string(), value);
-            }
+            next.extra.extend(fields);
             Some(next)
         })
         .await;
     answer
+}
+
+/// The facts of a check that draws: each clip an older kino imported is scanned first, once a
+/// file, for what this one wants to know.
+pub(crate) async fn scanned_facts(
+    svc: &AgentService,
+    gather: impl Fn() -> CheckFacts,
+) -> CheckFacts {
+    let facts = gather();
+    let mut scanned = false;
+    for clip in &facts.old_clips {
+        scanned |= file_shots(svc, clip).await.is_ok();
+    }
+    if scanned { gather() } else { facts }
 }
 
 /// `library {topic:"media", search?, page?}`.

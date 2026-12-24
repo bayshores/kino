@@ -743,17 +743,12 @@ pub(crate) async fn ensure_file_shots(svc: &AgentService, src: &str) -> FileShot
     match detected {
         Ok(Ok(found)) => {
             let cuts: Vec<f64> = found.shots.iter().skip(1).map(|s| s.start).collect();
-            let shots_val = json!(found.shots);
-            let mut holds_val = json!(found.holds);
-            holds_val["fps"] = json!(found.fps);
-            let found_val = json!(found.found);
+            let fields = crate::media_import::shot_facts(&found);
             let _ = svc
                 .media()
                 .update_record(&id, move |current| {
                     let mut next = current.clone();
-                    next.extra.insert("shots".to_string(), shots_val);
-                    next.extra.insert("holds".to_string(), holds_val);
-                    next.extra.insert("shotsFound".to_string(), found_val);
+                    next.extra.extend(fields);
                     next.extra.remove("shotsError");
                     Some(next)
                 })

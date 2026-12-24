@@ -397,3 +397,82 @@ async fn final_render_waits_for_open_findings_then_writes_captions_and_credits()
         .await;
     assert!(wrong.is_err() || !wrong.unwrap().ok);
 }
+
+/// Moving lines, 320 x 180, whose light goes up and down four times a second for 2 s. False
+/// without FFmpeg.
+fn write_strobe(path: &std::path::Path) -> bool {
+    std::process::Command::new(kino_render_gpu::FfmpegPipeConfig::default().ffmpeg_path)
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg("testsrc2=s=320x180:r=24:d=2")
+        .args([
+            "-vf",
+            "eq=brightness='if(lt(mod(t,0.25),0.125),-0.45,0.35)':eval=frame",
+        ])
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .arg(path)
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[tokio::test]
+async fn a_clip_that_flashes_by_itself_holds_the_final_render() {
+    if kino_render_gpu::GpuCompositor::new().is_err() {
+        eprintln!("skipped: no GPU adapter here");
+        return;
+    }
+    let ws = TempWorkspace::new("render-strobe");
+    let svc = ws.service();
+    let caller = CallerContext::for_channel("test");
+    let file = ws.dir.join("party.mp4");
+    if !write_strobe(&file) {
+        return;
+    }
+    let pid = create_sample_project(&svc, "Party").await;
+    let clip = crate::media_import::import_for_project(&svc, &file, None, Some(pid.clone()))
+        .await
+        .expect("import")
+        .record;
+    let edit = edit_call(
+        &svc,
+        json!({ "project": pid, "ops": [
+            { "op": "update_scene", "properties": { "duration": 2.0, "width": 320, "height": 180 } },
+            { "op": "add_layer", "layerType": "video", "name": "party", "properties": {
+                "src": format!("/api/media/{}", clip.id), "x": 0, "y": 0, "width": 320,
+                "height": 180, "mediaSourceDuration": 2 } },
+        ] }),
+    )
+    .await;
+    assert!(edit.ok, "{}", edit.text);
+    let check = async || {
+        let call = json!({ "project": pid, "rules": ["flashing"] });
+        (svc.call(ToolVerb::Check, call, caller.clone()).await).expect("check")
+    };
+    let found = check().await.text;
+    assert!(
+        found.contains("E flashing") && found.contains("4 times a second"),
+        "{found}"
+    );
+    assert!(found.contains("made by \"party\""), "{found}");
+    // A clip an older kino imported has never been read for this: the final render does it now.
+    svc.media()
+        .update_record(&clip.id, |now| {
+            let mut next = now.clone();
+            next.extra.remove("flicker");
+            let found = next.extra.get_mut("shotsFound").expect("shots found");
+            found["version"] = json!(5);
+            Some(next)
+        })
+        .await
+        .expect("forget");
+    let out = ws.dir.join("final.mp4");
+    let render = json!({ "project": pid, "quality": "final", "out": out, "wait": true });
+    let held = (svc.call(ToolVerb::Render, render, caller.clone()).await).expect("render");
+    assert!(!held.ok && held.text.contains("flashing"), "{}", held.text);
+    assert!(!out.exists());
+    // In a corner, under a quarter of the block the guidance measures, it may blink.
+    let small = json!({ "project": pid, "ops": [{ "op": "update_layer", "layer": "party",
+        "properties": { "width": 32, "height": 18 } }] });
+    assert!(edit_call(&svc, small).await.ok);
+    let found = check().await.text;
+    assert!(!found.contains("flashing"), "{found}");
+}

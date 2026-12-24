@@ -81,6 +81,8 @@ pub struct CheckFacts {
     pub media_names: BTreeMap<String, String>,
     pub cutouts: BTreeMap<String, String>,
     pub media_holds: BTreeMap<String, MediaHolds>,
+    /// The file seconds at which each clip's own light or red turns often.
+    pub clip_flicker: BTreeMap<String, Vec<f64>>,
     pub media_damage: BTreeMap<String, ClipDamage>,
     pub burned_text: BTreeMap<String, BurnedTextData>,
     pub source_shots: BTreeMap<String, Vec<SourceShotSpan>>,
@@ -105,6 +107,9 @@ pub struct CheckFacts {
     /// check call only. Not serialized: its stamp counts in the fingerprint.
     #[serde(skip)]
     pub speech: BTreeMap<String, Vec<kino_quality::SpeechEntry>>,
+    /// The clips an older kino imported, so nobody knows yet where they flash (`library_media::scanned_facts`).
+    #[serde(skip)]
+    pub old_clips: Vec<kino_store::MediaRecord>,
     /// Saved band onset hits (`<file>.bands`) per scene and music layer id (`music_follow`).
     #[serde(skip)]
     pub song_bands: BTreeMap<String, BTreeMap<String, SongBandHits>>,
@@ -208,6 +213,7 @@ impl CheckFacts {
         ctx.media_names = self.media_names.clone().into_iter().collect();
         ctx.cutouts = self.cutouts.clone().into_iter().collect();
         ctx.media_holds = self.media_holds.clone().into_iter().collect();
+        ctx.clip_flicker = self.clip_flicker.clone().into_iter().collect();
         ctx.media_damage = self.media_damage.clone().into_iter().collect();
         ctx.burned_text = self.burned_text.clone().into_iter().collect();
         ctx.source_shots = self.source_shots.clone().into_iter().collect();
@@ -768,6 +774,9 @@ fn add_media_facts(svc: &AgentService, doc: &Document, facts: &mut CheckFacts) {
                     },
                 );
             }
+            if is_video && crate::library_media::needs_scan(record) {
+                facts.old_clips.push(record.clone());
+            }
             if is_video {
                 add_footage_facts(
                     &src,
@@ -941,6 +950,13 @@ fn add_footage_facts(
                 },
             );
         }
+    }
+    if let Some(flicker) = extra
+        .get("flicker")
+        .and_then(|v| serde_json::from_value::<Vec<f64>>(v.clone()).ok())
+        .filter(|seconds| !seconds.is_empty())
+    {
+        facts.clip_flicker.insert(src.to_string(), flicker);
     }
     if let Some(damage) = extra
         .get("damage")

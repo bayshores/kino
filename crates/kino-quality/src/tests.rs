@@ -149,8 +149,8 @@ fn make_text_layer(
 fn make_timed_anim(
     id: &str,
     prop: &str,
-    from: f64,
-    to: f64,
+    from: impl Into<Value>,
+    to: impl Into<Value>,
     start: f64,
     end: f64,
     easing: &str,
@@ -162,8 +162,8 @@ fn make_timed_anim(
         "start": start,
         "duration": (end - start).max(0.01),
         "easing": easing,
-        "from": { prop: from },
-        "to": { prop: to },
+        "from": { prop: from.into() },
+        "to": { prop: to.into() },
         "enabled": true
     }))
     .expect("valid timed animation")
@@ -693,8 +693,15 @@ fn pixel_flashing_detects_strobe_over_3hz() {
             "linear",
         ));
     }
-    scene.layers.push(strobe_layer);
-    doc.scenes = vec![scene.clone()];
+    // The same with a color that changes in place of a strength.
+    let mut painted = strobe_layer.clone();
+    for (k, turn) in painted.animations.iter_mut().enumerate() {
+        let shades = ["#050505", "#fafafa"];
+        let (from, to) = (shades[k % 2], shades[1 - k % 2]);
+        let start = k as f64 * 0.1;
+        let name = format!("fl_{k}");
+        *turn = make_timed_anim(&name, "fill", from, to, start, start + 0.08, "linear");
+    }
 
     let strobe = FnFrameProvider {
         func: |_sid, t, w, h| {
@@ -713,13 +720,27 @@ fn pixel_flashing_detects_strobe_over_3hz() {
         sample_fps: Some(30.0),
         reuse_still: true,
     };
-    let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
-    assert!(
-        rep.findings
-            .iter()
-            .any(|f| f.rule == "flashing" && f.severity == Severity::Error),
-        "expected flashing error"
-    );
+    // And with an effect that comes and goes.
+    let mut graded = strobe_layer.clone();
+    for (k, turn) in graded.animations.iter_mut().enumerate() {
+        *turn = serde_json::from_value(
+            json!({ "id": format!("fl_{k}"), "name": "", "kind": "effect",
+            "effect": "color-grade", "start": k as f64 * 0.2, "duration": 0.1, "enabled": true,
+            "easing": "linear", "from": {}, "to": {}, "parameters": { "brightness": 0.1 } }),
+        )
+        .expect("a grade");
+    }
+    for layer in [strobe_layer, painted, graded] {
+        scene.layers = vec![layer];
+        doc.scenes = vec![scene.clone()];
+        let rep = check_scene(&doc, &scene, &opts, &ctx).unwrap();
+        assert!(
+            rep.findings
+                .iter()
+                .any(|f| f.rule == "flashing" && f.severity == Severity::Error),
+            "expected flashing error"
+        );
+    }
 }
 
 #[test]
@@ -864,6 +885,41 @@ fn flashing_lists_every_place_and_the_layer_that_makes_it() {
     assert!(told.contains("s \"strobe\" 5 times"), "{told}");
     assert!(told.contains("quick cuts between \"shot"), "{told}");
     assert!(!found.item_ids.contains(&"ember".to_string()), "{found:?}");
+}
+
+#[test]
+fn a_clip_is_looked_at_where_its_own_light_turns_at_the_speed_it_plays() {
+    let (mut doc, mut scene) = make_doc_and_scene(4.0);
+    let mut clip = create_layer(LayerType::Video);
+    (clip.id, clip.src) = ("clip".to_string(), "/api/media/party.mp4".to_string());
+    (clip.width, clip.height, clip.media_source_duration) = (1920.0, 1080.0, 8.0);
+    // The file goes dark and light every quarter of a second: two flashes a second.
+    let mut found = |speed: f64| {
+        clip.media_speed = Some(speed);
+        scene.layers = vec![clip.clone()];
+        doc.scenes = vec![scene.clone()];
+        let draw = FnFrameProvider {
+            func: move |_sid, time, w, h| {
+                let turn = (time * speed * 4.0 + 1e-6).floor() as i64;
+                let v = if turn % 2 == 0 { 250 } else { 5 };
+                Ok(solid_frame(w, h, v, v, v, 255))
+            },
+        };
+        let mut ctx = CheckContext::new().with_frame_provider(&draw);
+        let turns = (1..32).map(|turn| f64::from(turn) / 4.0).collect();
+        ctx.clip_flicker.insert(clip.src.clone(), turns);
+        let options = CheckOptions {
+            codes: Some(vec!["flashing".to_string()]),
+            sample_fps: Some(30.0),
+            ..CheckOptions::full()
+        };
+        let report = check_scene(&doc, &scene, &options, &ctx).unwrap();
+        (report.findings.iter())
+            .filter_map(|finding| finding.item_id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(found(1.0).is_empty());
+    assert_eq!(found(2.0), ["clip"]);
 }
 
 #[test]
