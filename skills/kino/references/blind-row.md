@@ -19,13 +19,22 @@ figure, a style frame, a place. For story and faults use the [viewer](viewer.md)
 
 ## Ask
 
-Three new agents, each alone, get only the picture `look` wrote and these words. Not that one is yours:
+Three new judges, each alone, get only the picture `look` wrote and these words. Not that one is yours:
 
 ```
 Five frames, numbered from left to right, top row first. Which one fits least with the others, and what do
 you see first that says so? Then give each frame 1 to 10 for "<a frame of this kind of film>".
 Answer: ODD <number> · <what you see>, then SCORES <five numbers>. Open nothing else.
 ```
+
+The judges must not know which picture is yours. But an AI helper often reads your project's notes before it
+starts, and they may say what your picture looks like. That happened to us: all 6 judges picked ours. Then 6
+judges who had not read the notes saw the same pictures, and none of them picked ours.
+
+- Start each AI judge fresh, so it sees only the picture and none of your notes or earlier chats. The easiest
+  way is to run it in an empty folder with its memory off.
+- Before the AI judges see the picture, ask one of them what it already knows about your project. The answer
+  has to be: nothing. If it knows something, don't use these judges.
 
 ## Test the row before it judges yours
 
@@ -37,6 +46,10 @@ place of yours, three new judges for each:
 
 A row that fails one of them gets other neighbors, never other limits. In one of ours all four frames had even
 light, and a real face lit from the side was picked by 3 of 3. A row that passed can be used again.
+
+One bad frame in the row can hide what is wrong with yours. We hid our drawing among four real film frames and
+asked six judges which one doesn't belong. They all pointed at a real frame, because it was the weakest. So we
+swapped it for a better one, and then all six pointed at ours.
 
 ## Read the answers
 
@@ -52,4 +65,4 @@ light, and a real face lit from the side was picked by 3 of 3. A row that passed
 - A changed picture starts again at the first round. Tell the person the counts.
 
 Look at it yourself first, at 4 times the size: the judges do not see small faults. Used on drawn faces, hands
-and figures so far, not on films or type. The test is strict: one hand passed, after two repairs, and no face yet.
+and figures so far, not on films or type. The test is strict: nothing we drew has passed it yet.
