@@ -440,17 +440,14 @@ if [[ "${BUNDLE_FFMPEG}" -eq 1 ]]; then
   fi
 fi
 
-# Optional ONNX Runtime dynamic library (Contents/Frameworks/libonnxruntime.dylib) when provided
-# locally via KINO_ORT_DYLIB_PATH or .local/macos-tools/dist/lib/libonnxruntime.dylib.
-ORT_DYLIB_SRC=""
-for candidate in \
-  "${KINO_ORT_DYLIB_PATH:-}" \
-  "${REPO_ROOT}/.local/macos-tools/dist/lib/libonnxruntime.dylib"; do
-  if [[ -n "${candidate}" && -f "${candidate}" ]]; then
-    ORT_DYLIB_SRC="${candidate}"
-    break
-  fi
-done
+# The library that runs the local AI models (Contents/Frameworks/libonnxruntime.dylib): the pinned one,
+# or the one at KINO_ORT_DYLIB_PATH. Microsoft makes none for Intel Macs.
+ORT_DYLIB_SRC="${KINO_ORT_DYLIB_PATH:-}"
+if [[ -z "${ORT_DYLIB_SRC}" && "$(uname -m)" == "arm64" ]]; then
+  ORT_FOLDER="$(bash "${SCRIPT_DIR}/fetch-onnx-runtime.sh")"
+  ORT_DYLIB_SRC="${ORT_FOLDER}/libonnxruntime.dylib"
+  cp "${ORT_FOLDER}/NOTICES.txt" "${RESOURCES_DIR}/licenses/onnxruntime-notices.txt"
+fi
 if [[ -n "${ORT_DYLIB_SRC}" ]]; then
   verify_system_only_dylibs "${ORT_DYLIB_SRC}" "libonnxruntime.dylib"
   echo "==> Bundling libonnxruntime.dylib from ${ORT_DYLIB_SRC}"

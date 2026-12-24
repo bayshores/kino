@@ -780,6 +780,13 @@ fn probe_swift_helpers(
         .collect()
 }
 
+/// Opens the library that runs the local AI models, for `kino doctor`: where it is, None when it is
+/// not here yet, or why it does not open.
+pub fn open_local_ai(data_dir: &Path) -> Result<Option<PathBuf>, String> {
+    kino_ml::onnx::use_data_dir(data_dir);
+    kino_ml::onnx::open_library(data_dir)
+}
+
 fn probe_ml_models(data_dir: &Path, workspace_root: Option<&Path>) -> MlModelsProbe {
     let mut extra_roots = vec![data_dir.to_path_buf()];
     if let Some(root) = workspace_root {

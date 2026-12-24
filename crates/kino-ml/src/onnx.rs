@@ -252,6 +252,31 @@ pub fn discover_onnx_dylib(extra_roots: &[PathBuf]) -> Option<PathBuf> {
         .find(|path| path.is_file() && !too_old(path))
 }
 
+/// Opens the library that runs the local models, as the first model would: where it is, None when it
+/// is not here yet, or why it does not open.
+pub fn open_library(data_dir: &Path) -> Result<Option<PathBuf>, String> {
+    let manager = OnnxRuntimeManager::new().with_search_root(data_dir.to_path_buf());
+    let Ok(path) = manager.resolve_dylib_path() else {
+        return Ok(None);
+    };
+    match manager.environment() {
+        Ok(_) => Ok(Some(path)),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+/// Why the library at `path` did not open, from what the system said.
+fn not_opened(path: &Path, said: &str) -> String {
+    let path = path.display();
+    if said.contains("code signature") || said.contains("Team ID") {
+        return format!(
+            "macOS does not let this kino open {path}: a signed app opens only libraries signed with it. The newest kino has its own copy inside; or set KINO_ORT_DYLIB_PATH to one signed with this app"
+        );
+    }
+    let said: String = said.chars().take(300).collect();
+    format!("Failed to load ONNX Runtime from {path}: {said}")
+}
+
 /// Process-wide cached ONNX Runtime environment (since dynamic library init is global in `ort`).
 /// A failure is not kept: a library fetched later can still be loaded.
 static GLOBAL_ORT_ENV: OnceLock<Environment> = OnceLock::new();
@@ -341,12 +366,8 @@ impl OnnxRuntimeManager {
         }
 
         let init_result = ort::init_from(&dylib_path)
-            .map_err(|err| {
-                format!(
-                    "Failed to load ONNX Runtime from {}: {err}",
-                    dylib_path.display()
-                )
-            })
+            // Only the debug text of this error holds the system's reason.
+            .map_err(|err| not_opened(&dylib_path, &format!("{err:?}")))
             .and_then(|builder| {
                 builder
                     .with_name("kino-ml")
@@ -464,6 +485,18 @@ mod tests {
                 .intra_threads,
             8
         );
+    }
+
+    #[test]
+    fn a_library_macos_refuses_says_so_in_plain_words() {
+        let path = Path::new("/data/models/libonnxruntime.dylib");
+        let refused = "dlopen(/data/models/libonnxruntime.dylib, 0x0006): tried: '...' (code signature in <0A> '...' not valid for use in process: mapping process and mapped file (non-platform) have different Team IDs)";
+        let said = not_opened(path, refused);
+        assert!(
+            said.contains("signed app opens only") && !said.contains("0x0006"),
+            "{said}"
+        );
+        assert!(not_opened(path, "wrong architecture").contains("wrong architecture"));
     }
 
     #[test]

@@ -75,6 +75,19 @@ fi
 bash "${SCRIPT_DIR}/package-macos-app.sh" "${PACKAGE_ARGS[@]}"
 codesign --verify --deep --strict "${APP}"
 
+# macOS lets a signed app load only libraries signed with it: ask the app itself, on an empty data
+# folder, whether the one that runs the local AI models opens.
+if [[ "${ARCH}" == "arm64" ]]; then
+  EMPTY="$(mktemp -d)"
+  SELF_CHECK="$("${APP}/Contents/MacOS/kino" --data-dir "${EMPTY}" doctor || true)"
+  rm -rf "${EMPTY}"
+  if ! grep -q '\[PASS\] Local AI' <<<"${SELF_CHECK}"; then
+    echo "error: the signed app cannot run its local AI models:" >&2
+    printf '%s\n' "${SELF_CHECK}" >&2
+    exit 1
+  fi
+fi
+
 notarize() {
   xcrun notarytool submit "$1" --keychain-profile "${NOTARY_PROFILE}" --wait
 }

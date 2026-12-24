@@ -980,6 +980,9 @@ fn doctor_reports_pass_and_fail_tables_with_actionable_fixes() {
         node_cmd: bad_bin.join("missing-node").to_string_lossy().into_owned(),
         rustc_cmd: bad_bin.join("missing-rustc").to_string_lossy().into_owned(),
     };
+    // A library for the local AI models that is there but does not open.
+    let library = format!("libonnxruntime{}", std::env::consts::DLL_SUFFIX);
+    fs::write(bad_cfg.data_dir.join(library), "not a library").unwrap();
     let bad_report = run_doctor(&bad_cfg);
     assert!(!bad_report.ok);
     assert!(
@@ -996,6 +999,7 @@ fn doctor_reports_pass_and_fail_tables_with_actionable_fixes() {
     );
     let bad_table = format_doctor_report(&bad_report);
     assert!(bad_table.contains("[FAIL] FFmpeg"));
+    assert!(bad_table.contains("[WARN] Local AI"), "{bad_table}");
     assert!(
         bad_table.contains("fix: brew upgrade ffmpeg")
             || bad_table.contains("upgrade to FFmpeg 5.1+")

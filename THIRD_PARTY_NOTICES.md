@@ -100,9 +100,9 @@ All bundled and built-in catalog fonts are licensed under the **SIL Open Font Li
 - **whisper.cpp** (MIT) and OpenAI Whisper weights (MIT): optional local speech transcription.
 - **DPDFNet** by Ceva (Apache-2.0) and **sherpa-onnx** by k2-fsa (Apache-2.0): see
   [assets/voice/README.md](assets/voice/README.md) and `assets/voice/Apache-2.0.txt`.
-- **ONNX Runtime** by Microsoft (MIT, version 1.31.1, fetched from its GitHub release; its license is
-  kept next to the library) and **RNNoise** (BSD-3-Clause): see
-  [assets/voice/README.md](assets/voice/README.md).
+- **ONNX Runtime** by Microsoft (MIT, version 1.31.1, from its GitHub release; inside the Mac app,
+  with its license and the notices of its own parts in `licenses/onnxruntime-notices.txt`) and
+  **RNNoise** (BSD-3-Clause): see [assets/voice/README.md](assets/voice/README.md).
 - **LAION-CLAP** (`clap-htsat-unfused`, weights Apache-2.0, original code CC0) and **SigLIP**
   (`google/siglip-base-patch16-224`, weights Apache-2.0): optional local embeddings (see
   [docs/bundled-tools.md](docs/bundled-tools.md)).
