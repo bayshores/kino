@@ -1689,3 +1689,28 @@ fn a_solved_camera_has_one_row_for_each_sample() {
     let refused = with(1).unwrap_err().to_string();
     assert!(refused.contains("one row of twelve numbers"), "{refused}");
 }
+
+/// Many projects do not lock the store: only one that is too large by itself is refused.
+#[test]
+fn a_store_holds_many_large_projects() {
+    let store = |projects: usize, values: usize| {
+        let project = |n: usize| {
+            json!({
+                "document": { "version": 6, "id": format!("p{n}"), "name": "Demo", "scenes": [] },
+                "revision": 1,
+                "createdAt": "2026-01-01T00:00:00Z",
+                "updatedAt": "2026-01-01T00:00:00Z",
+                "folderId": null,
+                "trashedAt": null,
+                "comments": [],
+                "filler": vec![Value::Null; values],
+            })
+        };
+        let projects: Vec<Value> = (0..projects).map(project).collect();
+        parse_store_value(json!({ "version": 1, "folders": [], "projects": projects }))
+    };
+    let opened = store(3, MAX_TREE_NODES / 2).expect("three projects of half the limit each");
+    assert_eq!(opened.projects.len(), 3);
+    let refused = store(1, MAX_TREE_NODES).unwrap_err().to_string();
+    assert!(refused.contains("document.projects[0].filler"), "{refused}");
+}
