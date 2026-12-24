@@ -428,6 +428,9 @@ impl ReadyProbe {
         let whisper_override = env.get("KINO_WHISPER_CLI").map(String::as_str);
         let ytdlp_override = env.get("KINO_YTDLP").map(String::as_str);
 
+        let ffprobe_hint = install_hint("Install FFmpeg (includes ffprobe)", "ffmpeg");
+        let gifski_hint = install_hint("Install Gifski for high-quality GIF exports", "gifski");
+        let yt_dlp_hint = install_hint("Install yt-dlp for sound and reference lookups", "yt-dlp");
         let (ffmpeg, ffprobe, gifski, whisper_cli, yt_dlp) = tokio::join!(
             probe_ffmpeg(ffmpeg_override, &folders, &env),
             probe_simple_tool(
@@ -436,7 +439,7 @@ impl ReadyProbe {
                 &["-version"],
                 &folders,
                 &env,
-                "Install FFmpeg (includes ffprobe) with: brew install ffmpeg",
+                &ffprobe_hint,
             ),
             probe_simple_tool(
                 "gifski",
@@ -444,7 +447,7 @@ impl ReadyProbe {
                 &["--version"],
                 &folders,
                 &env,
-                "Install Gifski for high-quality GIF exports with: brew install gifski",
+                &gifski_hint,
             ),
             probe_whisper_cli(whisper_override, &folders, &env),
             probe_simple_tool(
@@ -453,7 +456,7 @@ impl ReadyProbe {
                 &["--version"],
                 &folders,
                 &env,
-                "Install yt-dlp for sound and reference lookups with: brew install yt-dlp",
+                &yt_dlp_hint,
             ),
         );
 
@@ -525,7 +528,7 @@ async fn probe_ffmpeg(
             version: None,
             missing_features: Vec::new(),
             reason: Some("FFmpeg was not found.".to_string()),
-            fix_hint: Some("Install FFmpeg 5.1+ with: brew install ffmpeg".to_string()),
+            fix_hint: Some(install_hint("Install FFmpeg 5.1+", "ffmpeg")),
         };
     };
     let (code, ver_out) = run_probe_command(&path, &["-version"], env, TOOL_PROBE_TIMEOUT_MS).await;
@@ -538,7 +541,7 @@ async fn probe_ffmpeg(
             version: None,
             missing_features: Vec::new(),
             reason: Some("FFmpeg could not run.".to_string()),
-            fix_hint: Some("Reinstall FFmpeg 5.1+ with: brew install ffmpeg".to_string()),
+            fix_hint: Some(install_hint("Reinstall FFmpeg 5.1+", "ffmpeg")),
         };
     }
     let version = Regex::new(r"(?m)^ffmpeg version (\S+)")
@@ -642,7 +645,10 @@ async fn probe_whisper_cli(
     folders: &[PathBuf],
     env: &HashMap<String, String>,
 ) -> ToolProbe {
-    let fix = "Install whisper-cli for local speech transcription with: brew install whisper-cpp";
+    let fix = &install_hint(
+        "Install whisper-cli for local speech transcription",
+        "whisper-cpp",
+    );
     let Some(path) = find_executable("whisper-cli", override_val, folders) else {
         return ToolProbe {
             name: "whisper-cli".to_string(),
@@ -760,10 +766,14 @@ fn probe_swift_helpers(
                     ok: false,
                     path: None,
                     current: false,
-                    fix_hint: Some(format!(
-                        "Optional macOS helper `{name}` is not built yet; set {} or bundle it in Contents/Resources/bin.",
-                        kind.env_var()
-                    )),
+                    fix_hint: Some(if cfg!(target_os = "macos") {
+                        format!(
+                            "Optional macOS helper `{name}` is not built yet; set {} or bundle it in Contents/Resources/bin.",
+                            kind.env_var()
+                        )
+                    } else {
+                        format!("`{name}` is not on this system yet.")
+                    }),
                 },
             }
         })
@@ -833,6 +843,15 @@ pub async fn probe_environment(svc: &AgentService, fresh: bool) -> ReadyReport {
         svc.config().repo_root.clone(),
     );
     probe.probe(fresh).await
+}
+
+/// How to install a missing tool: with Homebrew on a Mac, else with the system's own installer.
+fn install_hint(what: &str, package: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("{what} with: brew install {package}")
+    } else {
+        format!("{what}: install {package} with your package manager.")
+    }
 }
 
 #[cfg(test)]

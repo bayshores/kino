@@ -81,8 +81,9 @@ cpal = "0.18"
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "coreml", "api-31"] }
 nnnoiseless = "0.5"
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+# rc and preserve_order: the desktop toolkit turns them on for macOS, so name them for every system.
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 regex-lite = "0.1"
 regex = "1"

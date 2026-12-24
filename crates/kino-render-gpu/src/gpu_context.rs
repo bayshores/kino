@@ -244,6 +244,16 @@ pub struct GpuContext {
     pub dummy_2d: RenderTarget,
 }
 
+/// Linux asks for no debug names on GPU objects. Naming one while another renderer is being made
+/// on a second thread crashes inside the Vulkan loader (a segmentation fault, debug builds only).
+fn instance_flags() -> wgpu::InstanceFlags {
+    let mut flags = wgpu::InstanceFlags::from_build_config();
+    if cfg!(target_os = "linux") {
+        flags.remove(wgpu::InstanceFlags::DEBUG);
+    }
+    flags
+}
+
 impl GpuContext {
     /// Initializes a hardware GPU context (preferring Metal on macOS).
     pub fn new() -> Result<Self, RenderError> {
@@ -254,6 +264,7 @@ impl GpuContext {
         };
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
+            flags: instance_flags(),
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
 
@@ -855,5 +866,14 @@ pub(crate) fn block_on_simple<F: std::future::Future>(fut: F) -> F::Output {
             Poll::Ready(out) => return out,
             Poll::Pending => std::thread::yield_now(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn linux_names_no_gpu_objects() {
+        let names = super::instance_flags().contains(wgpu::InstanceFlags::DEBUG);
+        assert!(!(cfg!(target_os = "linux") && names));
     }
 }

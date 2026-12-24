@@ -40,12 +40,7 @@ async fn a_youtube_reference_is_downloaded_once_and_studied() {
     let state = svc.agent_state().read(&pid).await.expect("state");
     assert!(crate::references::saved_refs(&state).saved.is_empty());
     let refused = call(ToolVerb::Library, measure.clone()).await.unwrap_err();
-    assert!(
-        refused
-            .to_string()
-            .contains("Install it (brew install yt-dlp)"),
-        "{refused}"
-    );
+    assert!(refused.to_string().contains(super::NO_YTDLP), "{refused}");
     let unmeasured = call(ToolVerb::Edit, borrow.clone()).await.expect("edit");
     assert!(
         !unmeasured.ok && unmeasured.text.contains("name:\"measure yt:dQw4w9WgXcQ\"}"),

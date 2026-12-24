@@ -366,8 +366,8 @@ fn check_swift_helpers(cfg: &DoctorConfig) -> CheckItem {
     if !cfg!(target_os = "macos") {
         return CheckItem {
             name: "Swift helpers".to_string(),
-            status: CheckStatus::Pass,
-            detail: "not required on this platform".to_string(),
+            status: CheckStatus::Warn,
+            detail: "not on this system yet: screen and web recording, cutouts, tracking, stabilizing, voice cleanup, text and face finding, scripts".to_string(),
             fix: None,
         };
     }

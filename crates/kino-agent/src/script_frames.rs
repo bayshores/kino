@@ -523,6 +523,9 @@ fn host_thread(lane: usize) -> Result<&'static Sender<Job>, String> {
         [const { OnceLock::new() }; HOSTS];
     THREADS[lane]
         .get_or_init(|| {
+            if !cfg!(target_os = "macos") {
+                return Err(PlatformError::NotOnThisSystem("running scripts and .riv files").to_string());
+            }
             let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
             let binary = WkWebViewScriptHost::discover_binary(Some(&root)).ok_or_else(|| {
                 "this kino has no kino-script-host to run scripts (build the app with scripts/package-macos-app.sh)".to_string()

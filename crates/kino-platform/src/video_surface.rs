@@ -57,27 +57,20 @@ impl DecodeStats {
     }
 }
 
-/// Cross-platform handle to a decoded hardware video surface frame.
-///
-/// On macOS this holds a zero-copy retained `CVPixelBuffer` ready to pass directly into
-/// `gpui::surface(...)`. On other platforms this is an uninhabited-data placeholder.
+/// A decoded hardware video frame: a zero-copy retained `CVPixelBuffer` ready to pass directly
+/// into `gpui::surface(...)`.
 #[derive(Clone)]
 pub struct SurfaceFrame {
-    #[cfg(target_os = "macos")]
     buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
-    #[cfg(not(target_os = "macos"))]
-    _private: (),
 }
 
 impl SurfaceFrame {
-    #[cfg(target_os = "macos")]
     pub fn from_pixel_buffer(
         buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
     ) -> Self {
         Self { buffer }
     }
 
-    #[cfg(target_os = "macos")]
     pub fn into_pixel_buffer(
         self,
     ) -> objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer> {
@@ -85,13 +78,12 @@ impl SurfaceFrame {
     }
 
     /// Wraps the frame in a GPUI `Surface` element configured with `object_fit`.
-    #[cfg(target_os = "macos")]
     pub fn into_surface_element(self, object_fit: ObjectFit) -> gpui::Surface {
         gpui::surface(self.buffer).object_fit(object_fit)
     }
 }
 
-/// Cross-platform trait implemented by hardware video surface players.
+/// The trait implemented by hardware video surface players.
 pub trait VideoSurfaceProvider {
     fn play(&mut self);
     fn pause(&mut self);
@@ -122,7 +114,6 @@ pub fn observe_window_visibility_for_video<V: 'static>(
     })
 }
 
-#[cfg(target_os = "macos")]
 mod macos {
     use super::{DecodeStats, SurfaceFrame, VideoSurfaceProvider};
     use crate::PlatformError;
@@ -724,98 +715,6 @@ mod macos {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-mod fallback {
-    use super::{DecodeStats, SurfaceFrame, VideoSurfaceProvider};
-    use crate::PlatformError;
-    use std::path::Path;
-
-    /// Honest non-macOS stub for ambient video loop playback.
-    pub struct AmbientLoopPlayer {
-        stats: DecodeStats,
-        paused_for_occlusion: bool,
-    }
-
-    impl AmbientLoopPlayer {
-        pub fn new(_video_path: &Path) -> Result<Self, PlatformError> {
-            Err(PlatformError::Unavailable(
-                "Zero-copy AVFoundation video surfaces require macOS.".into(),
-            ))
-        }
-    }
-
-    impl VideoSurfaceProvider for AmbientLoopPlayer {
-        fn play(&mut self) {}
-        fn pause(&mut self) {}
-        fn set_visible(&mut self, visible: bool) {
-            self.paused_for_occlusion = !visible;
-        }
-        fn is_paused_for_occlusion(&self) -> bool {
-            self.paused_for_occlusion
-        }
-        fn rate(&self) -> f32 {
-            0.0
-        }
-        fn poll_frame(&mut self) -> bool {
-            false
-        }
-        fn current_frame(&self) -> Option<SurfaceFrame> {
-            None
-        }
-        fn stats(&self) -> &DecodeStats {
-            &self.stats
-        }
-    }
-
-    /// Honest non-macOS stub for seekable clip playback.
-    pub struct ClipVideoPlayer {
-        stats: DecodeStats,
-        paused_for_occlusion: bool,
-    }
-
-    impl ClipVideoPlayer {
-        pub fn new(_video_path: &Path, _muted: bool) -> Result<Self, PlatformError> {
-            Err(PlatformError::Unavailable(
-                "Zero-copy AVFoundation video surfaces require macOS.".into(),
-            ))
-        }
-
-        pub fn seek_seconds(&mut self, _seconds: f64) {}
-        pub fn current_time_seconds(&self) -> f64 {
-            0.0
-        }
-        pub fn duration_seconds(&self) -> Option<f64> {
-            None
-        }
-    }
-
-    impl VideoSurfaceProvider for ClipVideoPlayer {
-        fn play(&mut self) {}
-        fn pause(&mut self) {}
-        fn set_visible(&mut self, visible: bool) {
-            self.paused_for_occlusion = !visible;
-        }
-        fn is_paused_for_occlusion(&self) -> bool {
-            self.paused_for_occlusion
-        }
-        fn rate(&self) -> f32 {
-            0.0
-        }
-        fn poll_frame(&mut self) -> bool {
-            false
-        }
-        fn current_frame(&self) -> Option<SurfaceFrame> {
-            None
-        }
-        fn stats(&self) -> &DecodeStats {
-            &self.stats
-        }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-pub use fallback::{AmbientLoopPlayer, ClipVideoPlayer};
-#[cfg(target_os = "macos")]
 pub use macos::{AmbientLoopPlayer, ClipVideoPlayer};
 
 #[cfg(test)]
@@ -836,7 +735,6 @@ mod tests {
         assert_eq!(stats.min_copy_ms(), 0.0);
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn nv12_pixel_buffer_attributes_build_cleanly() {
         let attrs = macos::build_nv12_pixel_buffer_attributes();
