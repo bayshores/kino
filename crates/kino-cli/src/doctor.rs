@@ -479,6 +479,29 @@ fn pid_is_alive(_pid: u32) -> bool {
     true
 }
 
+/// Whether the library that runs the local AI models (sound names, depth, picture search) opens.
+fn check_local_ai(cfg: &DoctorConfig) -> CheckItem {
+    let (status, detail, fix) = match kino_agent::ready::open_local_ai(&cfg.data_dir) {
+        Ok(Some(path)) => (
+            CheckStatus::Pass,
+            format!("opens ({})", path.display()),
+            None,
+        ),
+        Ok(None) => (
+            CheckStatus::Warn,
+            "its library is not here yet".to_string(),
+            Some("nothing to do: kino fetches it with the first feature that needs it"),
+        ),
+        Err(why) => (CheckStatus::Warn, why, Some("install the newest kino")),
+    };
+    CheckItem {
+        name: "Local AI".to_string(),
+        status,
+        detail,
+        fix: fix.map(str::to_string),
+    }
+}
+
 fn check_runtime_file(cfg: &DoctorConfig) -> CheckItem {
     let path = &cfg.runtime_file;
     if let Some(info) = read_runtime_file(path) {
@@ -567,6 +590,7 @@ pub fn run_doctor(cfg: &DoctorConfig) -> DoctorReport {
         check_whisper(cfg),
         check_swift_helpers(cfg),
         check_data_dir(cfg),
+        check_local_ai(cfg),
         check_runtime_file(cfg),
         check_configured_clients(cfg),
     ];

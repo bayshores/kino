@@ -98,11 +98,18 @@ corresponding sources into `Contents/Resources/`, verifies system-only dylibs vi
 
 `crates/kino-ml` runs optional local ONNX models through the `ort` Rust crate, which loads
 `libonnxruntime.dylib` 1.31 or newer from `KINO_ORT_DYLIB_PATH`, `Contents/Frameworks` inside
-`kino.app`, `<data>/models/onnxruntime-1.31.1`, or Homebrew. On an Apple silicon Mac without one, the
-first feature that needs it fetches Microsoft's ONNX Runtime 1.31.1 (MIT, 37 MB) into that data
-folder and keeps the library and its license. Archive and library are pinned by size and SHA-256
-(`crates/kino-ml/src/onnx.rs`); the library is hashed again before it is loaded. Microsoft makes no
-Intel Mac build of this version. `KINO_NO_OUTSIDE=1` stops every download here.
+`kino.app`, `<data>/models/onnxruntime-1.31.1`, or Homebrew. Microsoft's ONNX Runtime 1.31.1 (MIT) is
+pinned by size and SHA-256 (`crates/kino-ml/src/onnx.rs`).
+
+- **`kino.app` carries it.** `scripts/package-macos-app.sh` fetches it once
+  (`scripts/fetch-onnx-runtime.sh`), puts it into `Contents/Frameworks` and signs it. macOS lets a
+  signed app open only libraries signed with it, so a fetched or Homebrew copy does not open there.
+  `scripts/release-macos-app.sh` stops when the finished app cannot open its own.
+- **A build from source** on an Apple silicon Mac fetches it (37 MB) into the data folder with the
+  first feature that needs it, and hashes it again before it is loaded.
+
+`kino doctor` says whether it opens ("Local AI"). Microsoft makes no Intel Mac build of this version.
+`KINO_NO_OUTSIDE=1` stops every download a running kino makes here.
 
 - **LAION-CLAP** (`clap-htsat-unfused`, weights Apache-2.0, original code CC0) from
   `Xenova/clap-htsat-unfused` in `<data>/models/hf`. The audio half (34 MB), which names what a made

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use kino_ml::onnx::{
     ONNX_RUNTIME, ORT_DYLIB_FILENAME, OnnxRuntimeRelease, discover_onnx_dylib, has_sha256,
-    onnx_runtime_folder,
+    onnx_runtime_folder, open_library,
 };
 use kino_ml::transcribe::WhisperModelSpec;
 
@@ -115,7 +115,14 @@ pub(crate) async fn ready(
     let until = Instant::now() + crate::background::patience(WAIT);
     loop {
         if here(model, data_dir) {
-            return Ok(());
+            let home = data_dir.clone();
+            return match tokio::task::spawn_blocking(move || open_library(&home)).await {
+                Ok(Err(why)) => Err(NotYet::Failed(format!(
+                    "{} did not start: {why}",
+                    model.name
+                ))),
+                _ => Ok(()),
+            };
         }
         let files = missing(model, data_dir);
         let no_library = !library_here(data_dir);

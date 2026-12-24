@@ -954,7 +954,7 @@ async fn heard(svc: &AgentService, file: PathBuf, at: f64, dur: f64, first: bool
     }
     match ear {
         Ok(()) if clap.is_empty() => parts.push(
-            "no nearest sounds: the sound model did not run. Send this same make_sound again".into(),
+            "no nearest sounds: the sound model could not hear this one".into(),
         ),
         Err(NotYet::Fetching(mb)) => parts.push(format!(
             "nearest sounds: fetching the sound model ({mb} MB, once). Send this same make_sound again in a minute and this line names them"
