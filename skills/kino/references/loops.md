@@ -19,7 +19,7 @@ layer inside a normal film, use [behaviors](behaviors.md); for one particle effe
 - Noise that drifts does not come back. Let it go round in a circle:
   `let turn = time / round * 6.283185; fbm(uv * 5.0 + vec2f(cos(turn), sin(turn)) * 0.8)`.
 - `step`, `fly` and `force` remember, so they never do. Neither does a clip. Start the clip 1 s into its file, and
-  fade in that first second over the end. A round of 4 s:
+  fade in that first second over the end. A round of 4 s, from a file of 5 s or more:
 
 ```json
 {"tool":"edit","ops":[{"op":"update_scene","properties":{"duration":4}},{"op":"add_layer","layerType":"video","name":"street","start":0,"duration":4,"properties":{"src":"<clip>","x":0,"y":0,"width":1920,"height":1080,"mediaOffset":1}},{"op":"add_layer","layerType":"video","name":"street-again","start":3,"duration":1,"properties":{"src":"<clip>","x":0,"y":0,"width":1920,"height":1080,"mediaOffset":0},"animations":[{"preset":"preset-fade","start":3,"duration":0.95}]}]}
