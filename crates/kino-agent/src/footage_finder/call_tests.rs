@@ -13,7 +13,6 @@ use crate::{AgentService, CallerContext, ServiceConfig, ToolVerb};
 #[cfg(unix)]
 #[tokio::test]
 async fn footage_finder_searches_scans_and_lists_youtube_videos() {
-    use std::os::unix::fs::PermissionsExt;
     let ws = TempWorkspace::new("footage-finder");
     std::fs::create_dir_all(ws.dir.join("bin")).expect("bin");
     // 6 s at 320x180: a moving test pattern, then a flat orange shot.
@@ -185,8 +184,7 @@ async fn footage_finder_searches_scans_and_lists_youtube_videos() {
         clip = clip.display(),
         vtt = vtt.display(),
     );
-    std::fs::write(&stub, script).expect("stub");
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    kino_platform::shell::write_script(&stub, &script).expect("stub");
     let mut cfg = ServiceConfig::new(&ws.dir);
     cfg.ytdlp = Some(stub.clone());
     let svc = AgentService::open(cfg).expect("open AgentService");

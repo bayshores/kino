@@ -1313,8 +1313,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn recorder_helper_serve_session_handles_jsonl_calls() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = std::env::temp_dir().join(format!(
             "kino-platform-recserve-test-{}",
             std::process::id()
@@ -1323,7 +1321,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let mock = dir.join("mock-recorder.sh");
-        std::fs::write(
+        crate::shell::write_script(
             &mock,
             r#"#!/bin/sh
 echo '{"event":"ready"}'
@@ -1341,7 +1339,6 @@ done
 "#,
         )
         .unwrap();
-        std::fs::set_permissions(&mock, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let helper = RecorderHelper::new(&mock);
         let perms = helper.permissions().await.expect("permissions");

@@ -11,7 +11,6 @@ use crate::{AgentService, CallerContext, ServiceConfig, ToolVerb};
 #[cfg(unix)]
 #[tokio::test]
 async fn a_youtube_reference_is_downloaded_once_and_studied() {
-    use std::os::unix::fs::PermissionsExt;
     let ws = TempWorkspace::new("yt-ref");
     let stub = ws.dir.join("bin").join("yt-dlp");
     let mut cfg = ServiceConfig::new(&ws.dir);
@@ -101,8 +100,7 @@ async fn a_youtube_reference_is_downloaded_once_and_studied() {
         page.display(),
         log = log.display(),
     );
-    std::fs::write(&stub, script).expect("stub");
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    kino_platform::shell::write_script(&stub, &script).expect("stub");
     let saved = call(ToolVerb::Library, save).await.expect("save");
     assert!(saved.data["strips"].as_u64() >= Some(1), "{}", saved.text);
     assert!(ws.dir.join("inspire/clips/sample00001.mp4").is_file());

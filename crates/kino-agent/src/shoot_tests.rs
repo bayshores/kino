@@ -1,4 +1,3 @@
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use kino_store::FILM_SITE;
@@ -86,8 +85,7 @@ done
         .replace("NOOPEN", &dir.join("no-open").display().to_string())
         .replace("APP", &dir.join("app.json").display().to_string())
         .replace("ELSEWHERE", &dir.join("elsewhere").display().to_string());
-    std::fs::write(&helper, script).unwrap();
-    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    kino_platform::shell::write_script(&helper, &script).unwrap();
     helper
 }
 

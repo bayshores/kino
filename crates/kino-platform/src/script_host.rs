@@ -920,8 +920,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn script_host_kills_and_respawns_when_child_hangs_past_timeout() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = std::env::temp_dir().join(format!(
             "kino-platform-scripthost-test-{}",
             std::process::id()
@@ -948,8 +946,7 @@ while IFS= read -r line; do
   esac
 done
 "#;
-        std::fs::write(&mock_bin, script).unwrap();
-        std::fs::set_permissions(&mock_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::shell::write_script(&mock_bin, script).unwrap();
 
         let mut cfg = ScriptHostConfig::new(&mock_bin, &dir);
         cfg.setup_ms = 120;

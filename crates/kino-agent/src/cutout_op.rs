@@ -4453,7 +4453,6 @@ mod tests {
     /// Something 10 px wide in a full HD picture is cut out in every frame it was followed in.
     #[test]
     fn a_followed_thing_is_kept_however_small_it_is() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("kino-small-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("mkdir");
         let (clip, out, helper) = (dir.join("in.mp4"), dir.join("out.mp4"), dir.join("helper"));
@@ -4473,12 +4472,11 @@ mod tests {
             return;
         }
         // Stands in for the model: a square that moves 7 px a frame, its matte then its label.
-        std::fs::write(
+        kino_platform::shell::write_script(
             &helper,
             "#!/usr/bin/perl\nbinmode STDIN; binmode STDOUT; $| = 1; my $n = 0;\nwhile (read(STDIN, $f, 1920*1080*4) == 1920*1080*4) {\n  for my $on (255, 1) {\n    my $p = chr(0) x (1920*1080);\n    substr($p, (601 + $_) * 1920 + 301 + 7 * $n, 10) = chr($on) x 10 for 0..9;\n    print $p;\n  }\n  $n++;\n}\n",
         )
         .expect("helper");
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let op = json!({ "points": [[15.9, 56.1], { "point": [18.1, 56.1], "at": 0.6 }] });
         let mut pick = Pick::asked(&op, true).expect("spots").expect("a pick");
         pick.follow = Some(dir.clone());
@@ -4511,7 +4509,6 @@ mod tests {
     /// A span of a clip cuts out only what it plays, and frame n of the file is still frame n.
     #[test]
     fn a_short_span_cuts_out_only_its_frames_and_lines_up() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("kino-range-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("mkdir");
         let (clip, out, helper) = (dir.join("in.mp4"), dir.join("out.mp4"), dir.join("helper"));
@@ -4533,12 +4530,11 @@ mod tests {
             return;
         }
         // Stands in for Vision: the matte is each picture's green channel.
-        std::fs::write(
+        kino_platform::shell::write_script(
             &helper,
             "#!/usr/bin/perl\nbinmode STDIN; binmode STDOUT; $| = 1;\nwhile (read(STDIN, $f, 160*90*4) == 160*90*4) { print pack('C*', map { (unpack('x1 C', $_))[0] } unpack('(a4)*', $f)); }\n",
         )
         .expect("helper");
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 
         let mut layer = kino_schema::create_layer(kino_schema::LayerType::Video);
         layer.media_offset = 1.0;

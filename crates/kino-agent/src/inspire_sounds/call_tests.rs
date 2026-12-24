@@ -12,7 +12,6 @@ use crate::{AgentService, CallerContext, ServiceConfig, ToolVerb};
 #[cfg(unix)]
 #[tokio::test]
 async fn an_inspire_sounds_search_measures_and_imports_a_youtube_sound() {
-    use std::os::unix::fs::PermissionsExt;
     let ws = TempWorkspace::new("yt-sounds");
     std::fs::create_dir_all(ws.dir.join("bin")).expect("bin");
     let wav = ws.dir.join("knock.wav");
@@ -53,8 +52,7 @@ async fn an_inspire_sounds_search_measures_and_imports_a_youtube_sound() {
         wav.display(),
         log = log.display(),
     );
-    std::fs::write(&stub, script).expect("stub");
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    kino_platform::shell::write_script(&stub, &script).expect("stub");
     let mut cfg = ServiceConfig::new(&ws.dir);
     cfg.ytdlp = Some(stub);
     let svc = AgentService::open(cfg).expect("open AgentService");

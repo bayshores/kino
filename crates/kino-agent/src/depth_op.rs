@@ -606,7 +606,6 @@ mod tests {
     /// A stand-in for the helper: the top half of its answer is far, the lower half near.
     #[test]
     fn what_the_helper_says_is_kept_and_read_back_by_the_media_file() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("kino-depth-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("folder");
         let (helper, media) = (dir.join("helper.sh"), dir.join("photo.png"));
@@ -614,8 +613,7 @@ mod tests {
         let says = format!(
             "#!/bin/sh\ncat > /dev/null\nhead -c {half} /dev/zero | tr '\\0' '4'\nhead -c {half} /dev/zero | tr '\\0' ';'\n"
         );
-        std::fs::write(&helper, says).expect("helper");
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        kino_platform::shell::write_script(&helper, &says).expect("helper");
         image::RgbaImage::new(8, 6).save(&media).expect("photo");
         let job = Job {
             helper,

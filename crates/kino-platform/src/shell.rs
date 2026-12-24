@@ -817,15 +817,32 @@ pub fn open_file(path: &Path) -> Result<(), PlatformError> {
     }
 }
 
-/// Writes a script only this person can read and start.
+/// Writes a script only this person can read and start, ready to be started at once.
+///
+/// A child process writes it, so this one never has the file open. Linux refuses to start a file
+/// that is open for writing anywhere, and what another thread starts at that moment holds a copy of
+/// every open file until it runs ("Text file busy").
+#[cfg(unix)]
 pub fn write_script(path: &Path, text: &str) -> std::io::Result<()> {
-    std::fs::write(path, text)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "umask 077; cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()?;
+    // The pipe closes at the end of this line, which ends `cat`.
+    let sent = (child.stdin.take()).map_or(Ok(()), |mut pipe| pipe.write_all(text.as_bytes()));
+    if !child.wait()?.success() {
+        let name = path.display();
+        return Err(std::io::Error::other(format!("could not write {name}")));
     }
-    Ok(())
+    sent
+}
+
+#[cfg(not(unix))]
+pub fn write_script(path: &Path, text: &str) -> std::io::Result<()> {
+    std::fs::write(path, text)
 }
 
 /// Writes the private `0o700` `.command` script that runs the allowlisted sign-in command for
@@ -1297,7 +1314,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
+    // Only Linux refuses such a script: 1 to 7 starts in 100 when this process wrote it itself.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_script_starts_right_after_it_is_written_while_other_threads_start_programs() {
         use std::process::Command;
@@ -1319,7 +1337,7 @@ mod tests {
                 write_script(&script, "#!/bin/sh\nexit 7\n")?;
                 Command::new(&script).status().map(|status| status.code())
             };
-            let codes = (0..100).map(started).collect();
+            let codes = (0..500).map(started).collect();
             done.store(true, Relaxed);
             codes
         });
@@ -1327,7 +1345,7 @@ mod tests {
         let other: Vec<_> = (codes.iter().enumerate())
             .filter(|(_, code)| !matches!(code, Ok(Some(7))))
             .collect();
-        assert!(other.is_empty(), "{} of 100: {other:?}", other.len());
+        assert!(other.is_empty(), "{} of 500: {other:?}", other.len());
     }
 
     #[test]

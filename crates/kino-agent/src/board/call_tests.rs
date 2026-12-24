@@ -393,7 +393,6 @@ async fn brief_and_board_diff_roundtrip() {
     // Saving the about line searches titles for it (findOrigin) and keeps what the subject is
     // known for as state.origin, in the call's bookkeeping write; the same quote is not
     // searched again.
-    use std::os::unix::fs::PermissionsExt;
     let ws = TempWorkspace::new("brief-origin");
     let rows = (0..7)
         .map(|k| {
@@ -413,8 +412,7 @@ async fn brief_and_board_diff_roundtrip() {
         log.display(),
         results.display()
     );
-    std::fs::write(&stub, script).expect("stub");
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    kino_platform::shell::write_script(&stub, &script).expect("stub");
     let mut cfg = ServiceConfig::new(&ws.dir);
     cfg.ytdlp = Some(stub);
     let svc = AgentService::open(cfg).expect("open AgentService");

@@ -655,13 +655,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_link_youtube_turns_down_is_asked_for_again_and_said_in_words() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("kino-ytdlp-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).expect("dir");
         let run = |name: &str, script: &str| {
             let tool = dir.join(name);
-            fs::write(&tool, format!("#!/bin/sh\n{script}\n")).expect("script");
-            fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).expect("mode");
+            kino_platform::shell::write_script(&tool, &format!("#!/bin/sh\n{script}\n"))
+                .expect("script");
             run_ytdlp(&tool, &["-x".into()], Duration::from_secs(20))
         };
         let refuse = "echo 'ERROR: ffmpeg exited with code 8' >&2; exit 1";

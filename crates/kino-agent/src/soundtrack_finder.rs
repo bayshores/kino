@@ -5645,7 +5645,6 @@ mod tests {
     use super::*;
     use crate::types::{ServiceConfig, ToolVerb};
     use kino_schema::create_document;
-    use std::os::unix::fs::PermissionsExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::Mutex as AsyncMutex;
 
@@ -6218,9 +6217,9 @@ mod tests {
         )
         .expect("yt mix");
         let ytdlp_stub = ws.path.join("yt-dlp");
-        fs::write(
+        kino_platform::shell::write_script(
             &ytdlp_stub,
-            format!(
+            &format!(
                 "#!/bin/sh\ncase \"$*\" in\n  *ext=m4a*) while [ \"$1\" != -o ]; do shift; done; cp '{}' \"$(dirname \"$2\")/song.wav\" ;;\n  *--playlist-end*) cat '{}' ;;\n  *) cat '{}' ;;\nesac\n",
                 wav_path.display(),
                 ytdlp_mix.display(),
@@ -6228,7 +6227,6 @@ mod tests {
             ),
         )
         .expect("write stub");
-        fs::set_permissions(&ytdlp_stub, fs::Permissions::from_mode(0o755)).expect("chmod");
 
         let mut cfg = ServiceConfig::new(&ws.path);
         cfg.no_outside = true;

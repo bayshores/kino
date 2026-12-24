@@ -1995,7 +1995,6 @@ fn acp_effort_option(opened: &Value, effort: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn test_mcp() -> McpServerSpec {
         McpServerSpec {
@@ -2063,16 +2062,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let stub = dir.join("agy-stub");
         let write_stub = |extra: &str| {
-            std::fs::write(
+            kino_platform::shell::write_script(
                 &stub,
-                format!(
+                &format!(
                     "#!/bin/sh\necho 'Fetching available models...' >&2\nprintf 'neon-high\\tNeon (High)\\nneon-low\\tNeon (Low)\\norch\\tOrchestrator (Neon)\\nsonnet-low\\tSonnet (Low)\\n'\n{extra}"
                 ),
             )
             .unwrap();
-            let mut perms = std::fs::metadata(&stub).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&stub, perms).unwrap();
         };
         write_stub("");
         let models = ask_models(
@@ -2655,7 +2651,7 @@ mod tests {
         let mut cfg = test_config(ProviderKind::ClaudeCode, &dir);
         cfg.program = dir.join("claude-stub");
         // Answers the first message before it reads the second, as when a note comes in late.
-        std::fs::write(
+        kino_platform::shell::write_script(
             &cfg.program,
             r#"#!/bin/sh
 read -r first; read -r second
@@ -2667,7 +2663,6 @@ cat > /dev/null
 "#,
         )
         .unwrap();
-        std::fs::set_permissions(&cfg.program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let (_tx, rx) = watch::channel(false);
         let (tell, mut notes) = mpsc::unbounded_channel();
         tell.send("make it blue".to_string()).unwrap();
@@ -2683,7 +2678,7 @@ cat > /dev/null
         let dir = std::env::temp_dir().join(format!("kino-prov-subproc-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("claude-stub");
-        std::fs::write(
+        kino_platform::shell::write_script(
             &script,
             concat!(
                 "#!/bin/sh\n",
@@ -2693,9 +2688,6 @@ cat > /dev/null
             ),
         )
         .unwrap();
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).unwrap();
 
         let mut cfg = test_config(ProviderKind::ClaudeCode, &dir);
         cfg.program = script;
