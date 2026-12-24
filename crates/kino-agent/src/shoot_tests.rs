@@ -13,7 +13,7 @@ use crate::tests::{TempWorkspace, create_sample_project, gray_clip, stand_in_rec
 /// presses.json says. With a file "leaves" the next page wants to go to a site nobody allowed. Every
 /// line it hears is kept in browser.log. It is a stand-in kino-apps too:
 /// app.json is the app that inspect finds. A click in an app makes its window smaller, and waiting
-/// for "quit" ends the helper.
+/// for "quit" ends the helper. A click lasts as long as there is a file "hold".
 fn stand_in_browser(dir: &Path) -> PathBuf {
     let helper = dir.join("kino-browser.sh");
     let script = r#"#!/bin/sh
@@ -65,7 +65,8 @@ while IFS= read -r line; do
       esac
       echo '{"id":'$id',"result":{"url":"'$url'","title":"A","items":['$item'],'$rest'}}'; continue ;;
     *'"method":"move"'*) pointer='{"type":"move","t":0.3,"x":50,"y":40}' ;;
-    *'"method":"click"'*) pointer='{"type":"down","t":0.5,"x":50,"y":40,"button":"left"}'
+    *'"method":"click"'*) while [ -e 'HOLD' ]; do sleep 0.02; done
+      pointer='{"type":"down","t":0.5,"x":50,"y":40,"button":"left"}'
       size=$(echo "$size" | sed 's/1000/900/; s/732/632/') ;;
     *'"text":"slow"'*) sleep 0.6 ;;
     *'"text":"quit"'*) exit 0 ;;
@@ -81,6 +82,7 @@ done
         .replace("SIGNS", &signs)
         .replace("QUITS", &dir.join("quits").display().to_string())
         .replace("LEAVES", &dir.join("leaves").display().to_string())
+        .replace("HOLD", &dir.join("hold").display().to_string())
         .replace("NOOPEN", &dir.join("no-open").display().to_string())
         .replace("APP", &dir.join("app.json").display().to_string())
         .replace("ELSEWHERE", &dir.join("elsewhere").display().to_string());
@@ -607,8 +609,11 @@ async fn the_buttons_steer_a_take() {
         assert_eq!(set.asked("click"), 0);
         assert!(recorder.snapshot().take);
         assert_eq!(shown().done, (1, 3), "one wait is over");
+        let hold = set.ws.dir.join("hold");
+        std::fs::write(&hold, "").unwrap();
         press(ShootButton::GoOn).await.unwrap();
         until(&|| shown().doing == "Clicking “Export”").await;
+        std::fs::remove_file(&hold).unwrap();
         until(&|| set.asked("click") == 1).await;
         press(ShootButton::Again).await.unwrap();
         until(&|| set.films() == 2).await;
