@@ -2,7 +2,11 @@
 
 macro_rules! guides {
     ($($name:literal),* $(,)?) => {
-        &[$(($name, include_str!(concat!("../../../../skills/kino/references/", $name, ".md")))),*]
+        &[
+            // A skill of its own, for agents that have none of kino's skills.
+            ("launch-video", include_str!("../../../../skills/launch-video/SKILL.md")),
+            $(($name, include_str!(concat!("../../../../skills/kino/references/", $name, ".md")))),*
+        ]
     };
 }
 

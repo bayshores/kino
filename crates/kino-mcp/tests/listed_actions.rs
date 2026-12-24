@@ -202,7 +202,7 @@ fn every_call_the_guides_name_passes_the_tool_list() {
     let crate_folder = Path::new(env!("CARGO_MANIFEST_DIR"));
     read_texts(&agent_source(), &mut texts);
     read_texts(&crate_folder.join("src"), &mut texts);
-    read_texts(&crate_folder.join("../../skills/kino"), &mut texts);
+    read_texts(&crate_folder.join("../../skills"), &mut texts);
     let tools = default_agent_tools();
     let schema = |tool: &str| {
         (tools.iter())

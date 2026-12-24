@@ -32,6 +32,7 @@ Which crate and folder does what, for a first code change. For how the layers co
 | `packaging/` | macOS app metadata (`Info.plist`, `entitlements.plist`) and MCPB v0.3 desktop extension bundle manifest (`mcpb-manifest.json`) |
 | `scripts/` | macOS packaging (`package-macos-app.sh`, `release-macos-app.sh`), the Linux download (`package-linux.sh`) and its installer (`install.sh`), zero-Node tool and script-library builders (`build-macos-tools.sh`, `fetch-script-libraries.sh`), and icon/theme generators |
 | `skills/kino/` | The agent skill (`SKILL.md`) and per-topic reference sheets (`references/`). `.agents/skills/kino` symlinks here for Codex |
+| `skills/launch-video/` | The skill that turns a repository link into its launch video, linked the same way |
 
 ## A first change
 

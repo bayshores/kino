@@ -79,6 +79,7 @@ A note you send while the team works reaches every agent right away.
 - Trimming a clip no longer moves it in the video.
 - Your agent finds how to do things by plain words.
 - Local AI models now run in the app you download.
+- Give your agent a repo link, get its launch video.
 
 ## 2026-12-22
 

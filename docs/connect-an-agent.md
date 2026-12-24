@@ -62,13 +62,13 @@ app, so `kino setup`, `kino doctor` and the rest are always the app's version.
 `kino setup` finds Claude Code (`claude`) and Codex (`codex`) on your PATH, lists every change,
 and asks before making any. For each agent it registers kino's MCP server with the agent's own
 command (`claude mcp add --scope user kino ...`, `codex mcp add kino ...`) and copies the kino
-skill (`skills/kino/`) to `~/.claude/skills/kino` or `~/.agents/skills/kino`. `--dry-run` only
-prints the plan; `--yes` skips the question. It never opens an agent's settings or credential
-files.
+skills (`skills/kino/` and `skills/launch-video/`) to `~/.claude/skills/` or `~/.agents/skills/`.
+A skill of your own called `launch-video` stays as it is. `--dry-run` only prints the plan; `--yes`
+skips the question. It never opens an agent's settings or credential files.
 
 - **Claude Code plugin:** `.claude-plugin/` holds the plugin (the MCP server plus the skill) and a
   one-plugin marketplace: `/plugin marketplace add /path/to/kino`, then `/plugin install kino@kino`.
-- **Codex** finds the skill in this folder through `.agents/skills/kino`, a link to `skills/kino`.
+- **Codex** finds the skills in this folder through `.agents/skills/`, which links to `skills/`.
   Codex may ask you to approve kino's tool calls; in `codex exec`, which cannot ask, they fail. To
   let them run, add `default_tools_approval_mode = "approve"` under `[mcp_servers.kino]` in your
   Codex config yourself (`kino setup` does not change it).
@@ -84,7 +84,8 @@ files.
 **The skill.** [skills/kino/SKILL.md](../skills/kino/SKILL.md) holds the workflow,
 the ten tools and the rules that matter most. The details are in
 `skills/kino/references/*.md`, read only when a task needs one; `fields.md` lists every op's
-fields. `.github/workflows/ci.yml` checks skill links and `cargo test --locked -p kino-cli
+fields. [skills/launch-video/SKILL.md](../skills/launch-video/SKILL.md) turns a repository link into
+its launch video, on top of the kino skill. `.github/workflows/ci.yml` checks skill links and `cargo test --locked -p kino-cli
 skill_fields_reference_lists_all_agent_operations` checks that `fields.md` matches the ops.
 
 ## The ten tools
