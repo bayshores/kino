@@ -24,6 +24,10 @@ pub(crate) fn name_targets(
     op_type: &str,
     op: &mut Map<String, Value>,
 ) -> Result<Option<Value>, Refused> {
+    // check prints a finding's `rule`: that word names it here too.
+    if let Some(rule) = op.remove("rule") {
+        op.entry("code").or_insert(rule);
+    }
     // `targets` is the same field: one or many, whichever word it came under.
     if let Some(many) = op.remove("targets") {
         let mut all = match op.remove("target") {
@@ -362,11 +366,12 @@ mod tests {
         }
         assert!(target_ids(&batch, "x*").is_err());
         let mut many = Map::new();
-        many.insert("code".to_string(), json!("reading_time"));
+        many.insert("rule".to_string(), json!("reading_time"));
         many.insert("targets".to_string(), json!(["w4", "s1"]));
         name_targets(&doc, &resolver, "waive_check", &mut many).expect("targets");
         assert_eq!(many.get("target"), Some(&json!(["id-b", "scene-one"])));
         assert!(!many.contains_key("targets"));
+        assert_eq!(many.get("code"), Some(&json!("reading_time")));
         assert_eq!(
             ids(json!("s1.background")),
             Ok(json!([BACKGROUND_OWNER_ID]))

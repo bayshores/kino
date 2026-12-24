@@ -26,6 +26,10 @@ use crate::refs::{assign_codes, code_of, ref_name};
 use crate::stage_media::StageMedia;
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
+/// The words a call may name the rules it wants under: its field, and what findings and waivers
+/// call one.
+pub const RULE_FIELDS: [&str; 4] = ["rules", "codes", "code", "rule"];
+
 fn format_finding(entry: &Entry<'_>, codes: &kino_store::AgentCodes) -> Value {
     let f = entry.finding;
     let target = f
@@ -1388,9 +1392,8 @@ pub async fn handle_check(
         Some(call_scene(&doc, &codes, input, worked_on)?.id.clone())
     };
 
-    let rule_filter: Option<Vec<String>> = input
-        .get("rules")
-        .or_else(|| input.get("codes"))
+    let rule_filter: Option<Vec<String>> = (RULE_FIELDS.iter())
+        .find_map(|field| input.get(*field))
         .and_then(|v| match v {
             Value::Array(arr) => Some(
                 arr.iter()

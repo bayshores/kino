@@ -92,7 +92,7 @@ between two shots (`from_shot`, `to_shot`); [programs-examples](programs-example
   `beat` and `bar` run 0..1 since the last one; `beats` counts them. In `step` they are the tick's own.
 - Math: `noise fbm curl cells`, `noise3 fbm3` (vec3f), `hash hash2 hash3` (1, 2, 3 numbers from a vec2f), `hash31 hash33` (1, 3 from a vec3f), `rot(a)`, `turn(v, angles)`,
   `palette hsv oklch lum over remap smin`, `ease_in ease_out ease_both spring`,
-  `circle rect line` (distances), `lit(color, normal, light)`. A function, constant or struct of your own may have any of kino's names: your code then means yours.
+  `circle(p, r)`, `rect(p, half_size, corner)`, `line(p, a, b)` (distances from p; negative is inside), `lit(color, normal, light)`. A function, constant or struct of your own may have any of kino's names: your code then means yours.
 
 ## What check says
 

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::beats::{BarLinesResult, BeatAnalysis, SongSection, bar_index_at, bar_lines, fft};
 
 /// Bump when the sections change.
-pub const SONG_SHAPE_VERSION: u32 = 7;
+pub const SONG_SHAPE_VERSION: u32 = 8;
 const BANDS: usize = 24;
 const REST_DB: f64 = 15.0;
 const REST_SECONDS: [f64; 2] = [0.1, 4.0];
@@ -20,6 +20,13 @@ const SAME_HIT: f64 = 0.05;
 const STOP_DB: f64 = 15.0;
 const STOP_SECONDS: [f64; 2] = [0.75, 4.0];
 const FULL_DB: f64 = 6.0;
+/// How far under the beat's own hit, and its bass, a drop marked too early is.
+const WEAK_DB: f64 = 8.0;
+const THIN_DB: f64 = 6.0;
+/// How near that level the bass of a bar is once the beat is full.
+const STAY_DB: f64 = 3.0;
+/// The longest swell before a drop, in bars.
+const SWELL_BARS: usize = 2;
 const GROOVE_STOPS: usize = 4;
 const OUT_DB: f64 = 12.0;
 const OUT_LOUD: f64 = 0.75;
@@ -462,6 +469,49 @@ fn refine(part: &Edge, frames: &Frames, samples: &[f32], sample_rate: f64) -> Ed
         kind: part.kind,
         weight: Some(weight_of(change, 30.0)),
     }
+}
+
+/// A bass that swells into the beat changes a bar or two before the beat is there, and one soft
+/// kick can mark that change. A drop with a weaker hit and a thinner bass than the beat that comes
+/// moves to the first of the next bar lines where the bass is as full as it stays. True when one
+/// moved.
+fn settle_drops(sections: &mut [Edge], frames: &Frames, lines: &[f64]) -> bool {
+    let db: Vec<f64> = frames.low.iter().map(|&v| db_of(v)).collect();
+    let frame = |at: f64| (at / frames.hop_seconds).round() as i64;
+    let mut moved = false;
+    for i in 0..sections.len() {
+        let at = sections[i].at;
+        let first = lines.partition_point(|&line| line <= at);
+        if sections[i].kind != "drop" || first == 0 || first >= lines.len() {
+            continue;
+        }
+        let half = (lines[first] - lines[first - 1]) / 2.0;
+        let bass = |from: f64| slice(&db, frame(from), frame(from + half));
+        let hit = |from: f64| bass(from).iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let until = sections.get(i + 1).map_or(f64::INFINITY, |next| next.at);
+        let later: Vec<f64> = (lines[first..].iter().copied())
+            .skip(SWELL_BARS)
+            .take(8)
+            .take_while(|line| line + half <= until)
+            .collect();
+        let usual = |level: &dyn Fn(f64) -> f64| {
+            percentile(
+                &later.iter().map(|&line| level(line)).collect::<Vec<_>>(),
+                0.5,
+            )
+        };
+        let level = |from: f64| mean(bass(from));
+        let (strong, stays) = (usual(&hit), usual(&level));
+        if later.len() < 2 || strong - hit(at) < WEAK_DB || stays - level(at) < THIN_DB {
+            continue;
+        }
+        let mut next = lines[first..].iter().copied().take(SWELL_BARS + 1);
+        if let Some(full) = next.find(|&line| level(line) >= stays - STAY_DB) {
+            sections[i].at = jround(full, 3);
+            moved = true;
+        }
+    }
+    moved
 }
 
 /// The median of the 8 s around each second of a dB series.
@@ -1063,8 +1113,7 @@ pub fn song_shape(samples: &[f32], sample_rate: f64, beats: Option<&BeatAnalysis
         }
     }
     sections.sort_by(|a, b| a.at.total_cmp(&b.at));
-    let seams = seams_of(&frames, samples, sample_rate, &sections, &low);
-    let grid = beats.and_then(|analysis| {
+    let grid_of = |sections: &[Edge]| {
         let marked: Vec<SongSection> = sections
             .iter()
             .map(|e| SongSection {
@@ -1074,8 +1123,15 @@ pub fn song_shape(samples: &[f32], sample_rate: f64, beats: Option<&BeatAnalysis
                 bar: None,
             })
             .collect();
-        bar_lines(analysis, &marked)
-    });
+        bar_lines(beats?, &marked)
+    };
+    let mut grid = grid_of(&sections);
+    if let Some(found) = grid.as_ref()
+        && settle_drops(&mut sections, &frames, &found.lines)
+    {
+        grid = grid_of(&sections);
+    }
+    let seams = seams_of(&frames, samples, sample_rate, &sections, &low);
     let bars = grid
         .as_ref()
         .map(|g| bars_of(&frames, g, samples, sample_rate));
@@ -1188,5 +1244,46 @@ mod tests {
         let short = song_shape(&samples[..(5.0 * rate) as usize], rate, Some(&beats));
         assert_eq!(short["sections"], json!([]));
         assert_eq!(short["bars"], Value::Null);
+    }
+
+    /// Soft kicks with rests between them, then a bass that swells for one bar into the full beat
+    /// at `full` seconds, at 120 beats a minute.
+    fn swell_track(seconds: f64, full: f64, rate: f64) -> Vec<f32> {
+        let tone = |t: f64, hz: f64| (t * std::f64::consts::TAU * hz).sin();
+        (0..(seconds * rate) as usize)
+            .map(|i| {
+                let t = i as f64 / rate;
+                let kick = (-(t % 0.5) * 12.0).exp() * tone(t % 0.5, 60.0);
+                let tick = if t % 0.5 < 0.01 {
+                    0.05 * tone(t, 6000.0)
+                } else {
+                    0.0
+                };
+                let low = if t >= full {
+                    0.6 * kick + 0.3 * tone(t, 80.0)
+                } else if t >= full - 2.0 {
+                    0.3 * 10f64.powf((t - full) * 0.6) * tone(t, 80.0)
+                } else if t % 4.0 < 0.5 {
+                    0.06 * kick
+                } else {
+                    0.0
+                };
+                (tick + low + 0.004 * tone(t, 80.0)) as f32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_bass_that_swells_into_the_beat_drops_where_the_beat_is_full() {
+        let rate = 22_050.0;
+        let samples = swell_track(48.0, 18.0, rate);
+        let beats = crate::beats::analyze_beats(&samples, rate);
+        let shape = song_shape(&samples, rate, Some(&beats));
+        let drops: Vec<f64> = (shape["sections"].as_array().expect("sections").iter())
+            .filter(|s| s["kind"] == "drop")
+            .filter_map(|s| s["at"].as_f64())
+            .collect();
+        assert_eq!(drops.len(), 1, "{shape}");
+        assert!((drops[0] - 18.0).abs() < 0.1, "{drops:?} {shape}");
     }
 }

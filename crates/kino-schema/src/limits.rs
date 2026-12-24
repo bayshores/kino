@@ -44,7 +44,7 @@ pub const MAX_PROGRAM_CODE: usize = 72_000;
 pub const MAX_CODE_PIECES: usize = 24;
 pub const MAX_PIECE_CODE: usize = 24_000;
 /// The most layers one GPU program reads.
-pub const MAX_PROGRAM_INPUTS: usize = 4;
+pub const MAX_PROGRAM_INPUTS: usize = 8;
 /// How many 3D models one program reads (`//! model`).
 pub const MAX_PROGRAM_MODELS: usize = 4;
 /// The most layers the two shots of one program transition are made of.

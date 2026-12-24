@@ -1388,7 +1388,11 @@ pub fn validate_tool_input(
             .unwrap_or_default();
         let filtered: Map<String, Value> = map
             .into_iter()
-            .filter(|(k, _)| allowed.contains(k.as_str()))
+            .filter(|(k, _)| {
+                let k = k.as_str();
+                allowed.contains(k)
+                    || (tool_name == "check" && kino_agent::check::RULE_FIELDS.contains(&k))
+            })
             .collect();
         Ok(Value::Object(filtered))
     }
@@ -2365,6 +2369,9 @@ mod tests {
         assert_eq!(v["limit"].as_u64(), Some(10));
         assert_eq!(v["rules"], json!(["contrast"]));
         assert!(v.get("extra").is_none());
+        // The word a finding and a waiver use for a rule reaches check too.
+        let v = validate_tool_input("check", check_schema, &json!({"code": "contrast"})).unwrap();
+        assert_eq!(v["code"], "contrast");
 
         let v = validate_tool_input("check", check_schema, &json!({"rules": "true"})).unwrap();
         assert_eq!(v["rules"], true);

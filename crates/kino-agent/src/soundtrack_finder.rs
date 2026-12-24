@@ -1242,6 +1242,27 @@ pub(crate) fn keep_candidates(list: &[Value], limit: usize) -> Vec<Value> {
     kept2
 }
 
+/// Names the earlier songs that `after` no longer holds, but not the ones the agent rejected.
+fn left_the_list(before: &[Value], after: &[Value]) -> Option<String> {
+    let gone: Vec<&Value> = (before.iter())
+        .filter(|song| !truthy(&song["rejected"]))
+        .filter(|song| !after.iter().any(|kept| kept["id"] == song["id"]))
+        .collect();
+    let named: Vec<&str> = (gone.iter().take(3))
+        .map(|song| song["title"].as_str().or(song["id"].as_str()))
+        .collect::<Option<_>>()?;
+    let more = match gone.len().saturating_sub(named.len()) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    (!named.is_empty()).then(|| {
+        format!(
+            "Left the list, which keeps {KEPT_CANDIDATES} songs: {}{more}. A song you measure or queue stays: do that right after its search.",
+            named.join(", ")
+        )
+    })
+}
+
 /// Choose 4 to 6 lanes for `explore`, skipping closed and `brief.not`-matched lanes.
 pub(crate) fn explore_lanes(
     brief: Option<&SoundtrackBrief>,
@@ -4294,6 +4315,9 @@ impl<'a> SoundtrackCtx<'a> {
         mut reply: ToolResponse,
     ) -> Result<ToolResponse, AgentError> {
         let trimmed = keep_candidates(&candidates, KEPT_CANDIDATES);
+        if let Some(line) = left_the_list(&self.kept, &trimmed) {
+            reply.text = format!("{}\n{line}", reply.text);
+        }
         let ranked = self.rank_all(&trimmed);
         let story_json = json!({
             "length": self.story.length,
@@ -4668,7 +4692,7 @@ async fn handle_measure(
 ) -> Result<ToolResponse, AgentError> {
     let entry = sc.find(target_id).cloned().ok_or_else(|| {
         AgentError::NotFound(format!(
-            "{target_id} is not a candidate yet: library {{topic:\"soundtrack\", search}} finds some."
+            "{target_id} is not in this project's song list, which keeps {KEPT_CANDIDATES}: songs neither measured nor queued leave it first. Search for it again, then measure it: library {{topic:\"soundtrack\", search}}."
         ))
     })?;
     let entry_id = entry["id"].as_str().unwrap_or("").to_string();
@@ -5782,6 +5806,21 @@ mod tests {
             }
         });
         (base, handle)
+    }
+
+    #[test]
+    fn songs_that_leave_the_full_list_are_named() {
+        let song = |n: usize| json!({ "id": format!("commons:{n}"), "title": format!("Song {n}") });
+        let mut before: Vec<Value> = (0..KEPT_CANDIDATES).map(song).collect();
+        before[0]["measure"] = json!({ "energy": [1] });
+        before[1]["rejected"] = json!(true);
+        let found = (100..106).map(song);
+        let after: Vec<Value> = before.iter().cloned().chain(found).collect();
+        let after = keep_candidates(&after, KEPT_CANDIDATES);
+        let line = left_the_list(&before, &after).expect("a line");
+        assert!(line.contains("Song 2, Song 3, Song 4 and 2 more"), "{line}");
+        assert!(line.contains("measure"), "{line}");
+        assert_eq!(left_the_list(&before, &before), None);
     }
 
     async fn open_project(svc: &AgentService, name: &str, duration: f64) -> String {

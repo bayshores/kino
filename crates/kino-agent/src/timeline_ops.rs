@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use kino_anim::{has_media_play, retime_behavior};
 use kino_audio_plan::music::{SongEventGrid, snap_text, song_event_grid};
+use kino_audio_plan::song_shape::SONG_SHAPE_VERSION;
 use kino_audio_plan::{
     AudioPlanError, footage_cue_time, move_beat_cues, move_cuts_to_events, shift_scene,
 };
@@ -29,9 +30,6 @@ use crate::stage_media::StageMedia;
 use crate::times::{TimeLookup, ids_in_document, resolve_at};
 
 use crate::loudness::SONG_CONFIDENCE;
-
-/// The newest song shape version.
-const SONG_SHAPE_VERSION: f64 = 7.0;
 
 /// Returns `library {topic:"op", name}` help text for timeline ops.
 pub fn help(op_type: &str) -> Option<&'static str> {
@@ -479,8 +477,8 @@ pub(crate) fn saved_song_shape(path: &Path) -> Option<Value> {
     }
     let shape = sidecar(path, ".song").filter(|shape| {
         shape["version"]
-            .as_f64()
-            .is_some_and(|v| (5.0..=SONG_SHAPE_VERSION).contains(&v))
+            .as_u64()
+            .is_some_and(|v| (5..=u64::from(SONG_SHAPE_VERSION)).contains(&v))
             && shape["sections"].is_array()
     });
     if let Ok(mut kept) = SHAPES.lock() {
