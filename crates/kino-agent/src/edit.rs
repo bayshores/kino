@@ -1174,7 +1174,8 @@ pub(crate) async fn apply_agent_ops_all(
                 ))
                 .await
                 {
-                    Ok(prepared) => {
+                    Ok(mut prepared) => {
+                        block_notes.extend(crate::place_sounds::take_receipt_note(&mut prepared));
                         measured = prepared;
                         &measured
                     }
@@ -1210,12 +1211,7 @@ pub(crate) async fn apply_agent_ops_all(
                 .await
                 {
                     Ok(mut prepared) => {
-                        if let Some(Value::String(note)) = prepared
-                            .as_object_mut()
-                            .and_then(|op| op.remove(crate::place_sounds::LEFT_OUT))
-                        {
-                            block_notes.push(note);
-                        }
+                        block_notes.extend(crate::place_sounds::take_receipt_note(&mut prepared));
                         measured = prepared;
                         &measured
                     }
@@ -1404,6 +1400,7 @@ pub(crate) async fn apply_agent_ops_all(
         Box::pin(crate::glyph_fallback::ensure(svc, &references, fonts)).await;
     }
     block_notes.extend(Box::pin(crate::program_music::notes(svc, doc, &working_doc)).await);
+    block_notes.extend(Box::pin(crate::song_parts::notes(svc, doc, &working_doc)).await);
     crate::layer_span::drop_end_hides(doc, &mut working_doc);
     block_notes.extend(crate::moment::early_ends(doc, &working_doc));
     block_notes.extend(crate::moment::missed(doc, &working_doc));

@@ -711,6 +711,8 @@ fn beats_analyze_synthetic_120_bpm_click_track_and_bar_grid() {
         &DetectBeatsOp {
             scene_id: sid,
             layer_id: "m1".to_string(),
+            part: None,
+            part_onsets: Vec::new(),
             analysis,
             onsets: Some(true),
             rhythm: Some(true),

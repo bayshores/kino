@@ -205,6 +205,7 @@ mod shot_fix_ops;
 pub mod signal;
 mod skeleton;
 mod snap;
+pub mod song_parts;
 mod sound_code;
 mod sound_heard;
 mod sound_library;

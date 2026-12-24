@@ -1,5 +1,5 @@
-//! A Core ML model that looks at square pictures, run on the graphics chip by the kino-cutout
-//! helper (`--run`). One process per model; it stops when this is dropped.
+//! A Core ML model that looks at square pictures or reads numbers, run on the graphics chip by the
+//! kino-cutout helper (`--run`). One process per model; it stops when this is dropped.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -50,24 +50,30 @@ impl Model {
         side: usize,
         pictures: &[u8],
     ) -> Result<[Halves; N], String> {
-        self.exchange(side, pictures).map_err(|e| {
+        self.answers(&[&(side as u32).to_le_bytes(), pictures])
+    }
+
+    /// Gives a model that takes no pictures its numbers.
+    pub fn read(&mut self, numbers: &Halves) -> Result<Halves, String> {
+        self.answers(&[&numbers.0]).map(|[answer]| answer)
+    }
+
+    fn answers<const N: usize>(&mut self, request: &[&[u8]]) -> Result<[Halves; N], String> {
+        self.exchange(request).map_err(|e| {
             self.to = None;
             let said = (self.said.take()).and_then(|said| said.join().ok());
             format!(
-                "The model for drawn figures stopped ({e}): {}",
+                "A model on this computer stopped ({e}): {}",
                 said.unwrap_or_default().trim()
             )
         })
     }
 
-    fn exchange<const N: usize>(
-        &mut self,
-        side: usize,
-        pictures: &[u8],
-    ) -> std::io::Result<[Halves; N]> {
+    fn exchange<const N: usize>(&mut self, request: &[&[u8]]) -> std::io::Result<[Halves; N]> {
         let to = self.to.as_mut().ok_or(std::io::ErrorKind::BrokenPipe)?;
-        to.write_all(&(side as u32).to_le_bytes())?;
-        to.write_all(pictures)?;
+        for bytes in request {
+            to.write_all(bytes)?;
+        }
         let mut answers = [const { Halves(Vec::new()) }; N];
         for answer in &mut answers {
             let mut size = [0; 4];
@@ -87,11 +93,10 @@ impl Drop for Model {
     }
 }
 
-/// Half floats as the model wrote them.
+/// Half floats as a model reads and writes them.
 pub(crate) struct Halves(Vec<u8>);
 
 impl Halves {
-    #[cfg(test)]
     pub fn of(values: &[f32]) -> Self {
         let bytes = |v: &f32| half::f16::from_f32(*v).to_le_bytes();
         Self(values.iter().flat_map(bytes).collect())

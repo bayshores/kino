@@ -3,7 +3,6 @@
 //! through one of these.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -12,11 +11,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kino_anim::{media_frame_state, media_interpolation_of};
+use kino_audio::DecodedClipCache;
 use kino_audio::dsp::{AudioMixer, ExternalStemBuffers, MixerConfig, SceneMix};
 use kino_audio::music::SceneMusic;
-use kino_audio::{DecodedClipCache, StereoAudio};
 use kino_ml::depth::{DepthBackend, DepthEstimator};
-use kino_ml::stems::{SeparatedStems, StemBackend, StemSeparator, StereoStem, stem_cache_paths};
 use kino_platform::optical_flow::interpolate_rgba_frame;
 use kino_render_gpu::ffmpeg_pipe::{FfmpegPipeDecoder, PipeDecodeOptions, probe_media};
 use kino_render_gpu::fit;
@@ -33,6 +31,7 @@ use lru::LruCache;
 use sha2::{Digest, Sha256};
 
 use crate::program_models::{KnownModel, baked_model, model_id};
+use crate::song_parts;
 
 /// Decoded pictures kept in memory, oldest use dropped first. Keyed by file, its size and
 /// modified time, and the drawn size.
@@ -1177,109 +1176,46 @@ impl ExternalLayerSource for StageMedia {
 }
 
 /// What a scene sounds like with a caller-supplied mixer configuration (e.g. `-1.6 dBTP` headroom
-/// for lossy AAC export).
-///
-/// When any visible audio/video layer carries `stem_mix`, separates/loads its 4 local stems
-/// (`vocals`, `drums`, `bass`, `other`) via `kino-ml::stems::StemSeparator` + bounded
-/// `cache/stems` (512 MiB LRU) and attaches them through `AudioMixer::from_scene_with_stems`.
+/// for lossy AAC export). A song that plays in parts (`stemMix`) is split first when it is not yet.
 pub fn scene_sound_with_config(
     library: &MediaLibrary,
     scene: &Scene,
     cache: &DecodedClipCache,
     config: MixerConfig,
 ) -> SceneMix {
+    mixed(library, scene, cache, config, |song| {
+        song_parts::sound(library, song, cache).map(Some)
+    })
+}
+
+/// [`scene_sound`] for a player that cannot wait: a song that plays in parts plays whole until it
+/// is split (`song_parts::not_split_yet`).
+pub fn scene_sound_now(
+    library: &MediaLibrary,
+    scene: &Scene,
+    cache: &DecodedClipCache,
+) -> SceneMix {
+    mixed(library, scene, cache, MixerConfig::default(), |song| {
+        song_parts::kept_sound(library, song, cache)
+    })
+}
+
+fn mixed(
+    library: &MediaLibrary,
+    scene: &Scene,
+    cache: &DecodedClipCache,
+    config: MixerConfig,
+    parts_of: impl Fn(&Path) -> Result<Option<ExternalStemBuffers>, String>,
+) -> SceneMix {
     let find = |src: &str| {
         let path = library.media_path(&parse_media_source(src)?.id);
         path.is_file().then_some(path)
     };
-    let needs_stems = scene.layers.iter().any(|layer| {
-        layer.visible
-            && !layer.src.is_empty()
-            && matches!(layer.layer_type, LayerType::Audio | LayerType::Video)
-            && layer.stem_mix.is_some()
-    });
-    if !needs_stems {
-        return AudioMixer::from_scene(scene, find, cache, config);
-    }
-
-    let data_dir = library.media_root().parent().map(Path::to_path_buf);
-    let separator: RefCell<Option<StemSeparator>> = RefCell::new(None);
-    let find_stems = |layer: &Layer| -> Option<ExternalStemBuffers> {
-        layer.stem_mix.as_ref()?;
-        let media = parse_media_source(&layer.src)?;
-        let path = library.media_path(&media.id);
-        let meta = std::fs::metadata(&path).ok()?;
-        let stamp = FileStamp {
-            id: media.id,
-            size: meta.len(),
-            modified: meta.modified().ok(),
-        };
-        let cache_key = sha256_cache_key("stems", &stamp, 0, 0, 0);
-
-        if let Some(ref dir) = data_dir
-            && let Ok(paths) = stem_cache_paths(dir, &cache_key)
-            && paths.all_exist()
-            && let Ok(buffers) = ExternalStemBuffers::from_paths(
-                &paths.vocals,
-                &paths.drums,
-                &paths.bass,
-                &paths.other,
-                cache,
-            )
-        {
-            return Some(buffers);
-        }
-
-        let audio = cache.get_or_decode(&path).ok()?;
-        if audio.left.is_empty() {
-            return None;
-        }
-        let mut sep_slot = separator.borrow_mut();
-        let sep = sep_slot.get_or_insert_with(|| {
-            let dir = data_dir.as_deref().unwrap_or_else(|| Path::new("."));
-            StemSeparator::new(dir)
-        });
-        let result = if let Some(ref dir) = data_dir {
-            let res = sep
-                .separate_or_load(
-                    dir,
-                    &cache_key,
-                    &audio.left,
-                    &audio.right,
-                    audio.sample_rate,
-                )
-                .ok()?;
-            if res.backend != StemBackend::DiskCache {
-                let _ = CachePruner::new(dir).prune_stems(None, None, now_epoch_ms());
-            }
-            res
-        } else {
-            sep.separate_stereo(&audio.left, &audio.right, audio.sample_rate)
-                .ok()?
-        };
-        Some(separated_stems_to_buffers(&result.stems))
+    let parts = |layer: &Layer| match (&layer.stem_mix, find(&layer.src)) {
+        (Some(_), Some(song)) => parts_of(&song),
+        _ => Ok(None),
     };
-
-    AudioMixer::from_scene_with_stems(scene, find, find_stems, cache, config)
-}
-
-fn stem_to_stereo_audio(stem: &StereoStem) -> Arc<StereoAudio> {
-    Arc::new(StereoAudio::new(
-        stem.left.clone(),
-        stem.right.clone(),
-        stem.sample_rate,
-        stem.sample_rate,
-        2,
-    ))
-}
-
-fn separated_stems_to_buffers(stems: &SeparatedStems) -> ExternalStemBuffers {
-    ExternalStemBuffers::new(
-        stem_to_stereo_audio(&stems.vocals),
-        stem_to_stereo_audio(&stems.drums),
-        stem_to_stereo_audio(&stems.bass),
-        stem_to_stereo_audio(&stems.other),
-    )
+    AudioMixer::from_scene_with_stems(scene, find, parts, cache, config)
 }
 
 fn working_depth_size(layer_w: f64, layer_h: f64) -> (u32, u32) {

@@ -76,6 +76,7 @@ gifski = { version = "1.34", default-features = false, features = ["gifsicle"] }
 base64 = "0.23"
 symphonia = { version = "0.6", features = ["mp3", "aac", "pcm", "flac", "ogg", "vorbis", "wav", "isomp4", "mkv"] }
 rubato = "5"
+realfft = "3"
 ebur128 = "0.1"
 cpal = "0.18"
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "coreml", "api-31"] }

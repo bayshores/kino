@@ -117,6 +117,10 @@ All bundled and built-in catalog fonts are licensed under the **SIL Open Font Li
   (Apache-2.0, https://github.com/SkyTNT/anime-segmentation), which its second model starts from:
   the two models that cut out drawn characters, converted to Core ML by kino. Full MIT notice in
   [assets/licenses/anime-instance-segmentation-LICENSE-MIT.txt](assets/licenses/anime-instance-segmentation-LICENSE-MIT.txt).
+- **SCNet** by starrytong (MIT, https://github.com/starrytong/SCNet) with weights by ZFTurbo (MIT,
+  https://github.com/ZFTurbo/Music-Source-Separation-Training): splits a song into its parts,
+  converted to Core ML by kino (see [docs/bundled-tools.md](docs/bundled-tools.md)). Full MIT notices
+  in [assets/licenses/scnet-LICENSE-MIT.txt](assets/licenses/scnet-LICENSE-MIT.txt).
 
 ## Sound Library, Artwork, and Test Fixtures
 

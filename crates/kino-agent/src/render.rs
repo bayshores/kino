@@ -2402,8 +2402,9 @@ async fn slow_gates(
         ..
     } = plan;
     let (rev, format, gate_fps, duration) = (*rev, *format, *gate_fps, *duration);
+    let rough_song = crate::song_parts::render_note(svc, format, scene).await;
     if !plan.is_film() {
-        return Ok(Ok(plan.draft_note.clone()));
+        return Ok(Ok(plan.draft_note.clone() + &rough_song));
     }
     let still = format.is_still();
     let on = Judging {
@@ -2489,6 +2490,7 @@ async fn slow_gates(
     let mut open_notes =
         final_open_notes(svc, caller, project_id, rev, doc, scene, still, duration).await?;
     open_notes.push_str(&perception_notes);
+    open_notes.push_str(&rough_song);
     open_notes.push_str(&goes_out);
     // A final render's receipt says how many findings the agent called fine (waivedNote).
     let state = svc.agent_state().read(project_id).await?;

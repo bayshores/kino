@@ -68,6 +68,16 @@ where
     })
 }
 
+/// For the start of a thread that works in the background: it must not compete with the preview
+/// or an export for the fast cores.
+pub(crate) fn lower_thread_priority() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: changes the scheduling class of the calling thread only.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
 /// Waits until all of it is done.
 pub async fn settled() {
     let mut left = LEFT.subscribe();

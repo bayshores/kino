@@ -2,8 +2,32 @@
 //! voiceover, and beat-locked pre-drop drum dropouts (`Layer::stem_mix`).
 
 use kino_schema::{Layer, MAX_STEM_DROPOUT_WINDOWS, StemMixSpec};
+use serde::{Deserialize, Serialize};
 
 use crate::AudioPlanError;
+
+/// One of the four parts kino splits a song into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SongPart {
+    Drums,
+    Bass,
+    Vocals,
+    Other,
+}
+
+impl SongPart {
+    pub const ALL: [Self; 4] = [Self::Drums, Self::Bass, Self::Vocals, Self::Other];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Drums => "drums",
+            Self::Bass => "bass",
+            Self::Vocals => "vocals",
+            Self::Other => "other",
+        }
+    }
+}
 
 /// Default vocal-stem ducking depth (in dB) when a song with vocals plays underneath voiceover.
 pub const DEFAULT_VOCAL_DUCK_UNDER_VOICE_DB: f64 = 12.0;

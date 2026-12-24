@@ -34,6 +34,7 @@ A note you send while the team works reaches every agent right away.
 
 - Song cuts land on the first beat of a bar.
 - A no to a song or sound stays in that video.
+- Moves can land on a song's drums, bass or voice.
 - Your app icon stays when kino is closed.
 - Drawn characters are cut out with cleaner edges.
 - Mods in Settings: add extras to kino, or remove them.
