@@ -22,11 +22,12 @@ const MIN_BEATS: usize = 32;
 
 pub(crate) type Votes = [f64; BEATS_PER_BAR];
 
-/// How much of `values` falls on each of the four places in the bar, 0 when all are equal.
+/// How much of `values` falls on each of the four places in the bar, 0 when all are equal. A beat
+/// where nothing could be measured (NaN) does not count.
 fn shares(values: &[f64]) -> Votes {
     let mut sums = [0.0; BEATS_PER_BAR];
     let mut counts = [0.0_f64; BEATS_PER_BAR];
-    for (index, value) in values.iter().enumerate() {
+    for (index, value) in values.iter().enumerate().filter(|(_, v)| !v.is_nan()) {
         sums[index % BEATS_PER_BAR] += value;
         counts[index % BEATS_PER_BAR] += 1.0;
     }
@@ -104,7 +105,8 @@ fn notes_of_beats(samples: &[f32], rate: f64, beats: &[f64]) -> [Vec<[f64; 12]>;
     sums.map(|list| list.into_iter().map(unit).collect())
 }
 
-/// How new the notes are on each beat: against the beat before, and two beats against two.
+/// How new the notes are on each beat: against the beat before, and two beats against two. NaN
+/// where there are no beats to compare.
 fn changes(notes: &[[f64; 12]]) -> [Vec<f64>; 2] {
     let two = |a: usize| {
         let mut sum = notes[a];
@@ -114,7 +116,7 @@ fn changes(notes: &[[f64; 12]]) -> [Vec<f64>; 2] {
     let next = (0..notes.len())
         .map(|i| {
             if i == 0 {
-                0.0
+                f64::NAN
             } else {
                 change(&notes[i - 1], &notes[i])
             }
@@ -123,7 +125,7 @@ fn changes(notes: &[[f64; 12]]) -> [Vec<f64>; 2] {
     let pair = (0..notes.len())
         .map(|i| {
             if i < 2 || i + 1 >= notes.len() {
-                0.0
+                f64::NAN
             } else {
                 change(&two(i - 2), &two(i))
             }
@@ -184,4 +186,30 @@ pub(crate) fn bar_votes(
         }
     }
     Some(votes.map(round3))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Notes with no pattern favor no place in the bar, also in a short song.
+    #[test]
+    fn beats_without_a_measured_change_do_not_vote() {
+        let mut seed = 7_u64;
+        let mut random = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as f64 / (1_u64 << 31) as f64
+        };
+        let mut wins = [0; BEATS_PER_BAR];
+        for _ in 0..2000 {
+            let notes: Vec<[f64; 12]> = (0..MIN_BEATS)
+                .map(|_| unit(std::array::from_fn(|_| random())))
+                .collect();
+            let [next, pair] = changes(&notes).map(|list| shares(&list));
+            let score = |p: usize| 8.0 * next[p] + 14.0 * pair[p];
+            let best = (1..BEATS_PER_BAR).fold(0, |a, b| if score(b) > score(a) { b } else { a });
+            wins[best] += 1;
+        }
+        assert!(wins.iter().all(|&n| (400..600).contains(&n)), "{wins:?}");
+    }
 }

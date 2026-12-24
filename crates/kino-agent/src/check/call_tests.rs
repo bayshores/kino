@@ -362,10 +362,13 @@ async fn check_variety_line_offers_unused_scanned_shots_of_one_found_video() {
     // The shape is kept by the file's size and modified time: a new save is read again.
     let kept = crate::timeline_ops::saved_song_shape(&song_file).expect("kept shape");
     assert_eq!(kept["sections"][1]["at"], json!(7.0));
-    let moved = json!({ "version": 7, "sections": [{ "at": 10.25, "kind": "drop" }] });
+    let moved = json!({ "version": 7, "sections": [{ "at": 10.25, "kind": "drop", "bar": 3 }],
+        "bars": { "lines": [0.5, 2.5, 4.5, 6.5] } });
     std::fs::write(format!("{}.song", song_file.display()), moved.to_string()).expect("song");
     let read = crate::timeline_ops::saved_song_shape(&song_file).expect("new shape");
     assert_eq!(read["sections"][0]["at"], json!(10.25));
+    // Bars measured before the first beat was found by the chords are not used.
+    assert!(read.get("bars").is_none() && read["sections"][0].get("bar").is_none());
     // An edit that moves a shot says the line when the scene is narrow (service-edit
     // onlyNarrow); one that moves no shot does not.
     let edit = |ops: Value| {

@@ -460,7 +460,8 @@ pub(crate) fn sidecar(path: &Path, suffix: &str) -> Option<Value> {
 }
 
 /// The file's saved song shape (`.song`): it counts from version 5 (the sections are the same
-/// since). Cached by the sidecar's path, size, and modified time (the
+/// since), but an older version's bars do not, as its first beat of the bar was found another way:
+/// they are left out until the song is measured again. Cached by the sidecar's path, size, and modified time (the
 /// newest `SHAPES_KEPT`, the least recently read out first), so a check, a look and an edit of one
 /// song parse its shape once.
 pub(crate) fn saved_song_shape(path: &Path) -> Option<Value> {
@@ -475,12 +476,19 @@ pub(crate) fn saved_song_shape(path: &Path) -> Option<Value> {
         kept.push(entry);
         return shape;
     }
-    let shape = sidecar(path, ".song").filter(|shape| {
-        shape["version"]
-            .as_u64()
-            .is_some_and(|v| (5..=u64::from(SONG_SHAPE_VERSION)).contains(&v))
-            && shape["sections"].is_array()
-    });
+    let current = u64::from(SONG_SHAPE_VERSION);
+    let version = |shape: &Value| shape["version"].as_u64().unwrap_or(0);
+    let mut shape = sidecar(path, ".song")
+        .filter(|shape| (5..=current).contains(&version(shape)) && shape["sections"].is_array());
+    if let Some(old) = shape.as_mut().filter(|shape| version(shape) < current) {
+        let sections = old["sections"].as_array_mut().into_iter().flatten();
+        for item in sections.filter_map(Value::as_object_mut) {
+            item.remove("bar");
+        }
+        if let Some(old) = old.as_object_mut() {
+            old.retain(|key, _| !matches!(key.as_str(), "bars" | "chroma"));
+        }
+    }
     if let Ok(mut kept) = SHAPES.lock() {
         kept.retain(|(at, _)| at.0 != key.0);
         kept.push((key, shape.clone()));
