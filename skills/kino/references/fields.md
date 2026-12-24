@@ -123,7 +123,7 @@ An `easing` is a name (CSS `ease-in-out`, `easeOutCubic`, `backOut`), `cubic-bez
 ## Other
 
 - `cut_speech {scene?, layer, words? | spans?, pauses?, restore?, ripple?, morph?}`
-- `fit_music {scene?, layer, payoff?, turn?, end?, plan?, drop?, recut?}`
+- `fit_music {scene?, layer, payoff?, turn?, end?, plan?: phrases|stretch|stop|recut, drop?, recut?}`
 - `place_broll {scene?, speech, clips, lead?}`
 - `color_filter {scene?, layer | layers, filter, strength?}`
 - `keep_line {scene?, layer, line? | from?, to? | sound?, text?, subtitle?, look?, name?, duck?, dip?, lift?, dropout?, wait?, even?, level?}`

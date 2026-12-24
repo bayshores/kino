@@ -31,7 +31,8 @@ pub struct SongJoinPlace {
     pub chords: f64,
 }
 
-fn alike(a: &[f64; 12], b: &[f64; 12]) -> Option<f64> {
+/// How alike two chords are, 0 to 1; none for silence.
+pub(crate) fn alike(a: &[f64; 12], b: &[f64; 12]) -> Option<f64> {
     let dot = |x: &[f64; 12], y: &[f64; 12]| x.iter().zip(y).map(|(x, y)| x * y).sum::<f64>();
     let size = (dot(a, a) * dot(b, b)).sqrt();
     (size > 0.0).then(|| dot(a, b) / size)

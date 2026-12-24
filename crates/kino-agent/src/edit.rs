@@ -2144,6 +2144,7 @@ pub async fn handle_edit(
         &new_codes,
         &engine_ops_applied,
     ));
+    block_notes.extend(all_reports.iter().filter_map(song_notes));
     if !block_notes.is_empty() {
         summary_parts.push(block_notes.join("; "));
     }
@@ -2465,6 +2466,27 @@ fn compute_check_delta(
 
 #[cfg(test)]
 mod call_tests;
+
+/// What a `fit_music` report says about its cut and the other plans, for the answer's text.
+fn song_notes(report: &Value) -> Option<String> {
+    if report["operationType"] != "fit_music" {
+        return None;
+    }
+    let said = &report["report"];
+    let list = |key: &str| {
+        let lines = said[key].as_array().into_iter().flatten();
+        lines.filter_map(Value::as_str).collect::<Vec<_>>()
+    };
+    let (notes, plans) = (list("notes"), list("plans"));
+    let mut text = format!("song plays {}", said["plays"].as_str()?);
+    if !notes.is_empty() {
+        text = format!("{text}: {}", notes.join("; "));
+    }
+    if !plans.is_empty() {
+        text = format!("{text}. Other plans: {}", plans.join("; "));
+    }
+    Some(text)
+}
 
 #[cfg(test)]
 mod tests {

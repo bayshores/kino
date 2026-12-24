@@ -227,6 +227,7 @@ pub(crate) mod tests {
             phrase: PhraseGrid { four: 0, eight: 0 },
             voice: Vec::new(),
             vocals_measured: false,
+            chord: None,
             chroma: None,
             sections: sections
                 .iter()

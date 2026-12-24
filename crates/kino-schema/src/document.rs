@@ -341,6 +341,9 @@ pub struct SceneBend {
     /// These layers go on as written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keep: Vec<String>,
+    /// Made by `fit_music`, so the picture follows the song; the next fit takes it off first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fitted: Option<bool>,
 }
 
 /// Variant metadata on a scene (`scene.variant`).

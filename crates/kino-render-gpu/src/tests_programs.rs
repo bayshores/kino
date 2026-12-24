@@ -1654,6 +1654,7 @@ fn bent_time_shows_the_motion_with_everything_it_remembers() {
             knots: knots.clone(),
             only: None,
             keep: Vec::new(),
+            fitted: None,
         });
         for (time, content) in [(0.5, 0.5), (1.5, 1.0), (2.4, 0.8), (3.5, 2.5), (1.8, 1.0)] {
             let seen = draw(&mut comp, &bent, time).expect("draws");

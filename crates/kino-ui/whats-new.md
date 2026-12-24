@@ -33,6 +33,7 @@ A note you send while the team works reaches every agent right away.
 ![team 1072 394 350](whats-new/2026-12-23-team.jpg)
 
 - Song cuts land on the first beat of a bar.
+- Drawn videos follow the song to its real last chord.
 - A no to a song or sound stays in that video.
 - Moves can land on a song's drums, bass or voice.
 - Your app icon stays when kino is closed.

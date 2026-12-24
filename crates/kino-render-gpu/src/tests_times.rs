@@ -221,6 +221,7 @@ fn a_clip_stands_still_and_runs_back_with_bent_time() {
         ],
         only: None,
         keep: Vec::new(),
+        fitted: None,
     });
     let mut comp = GpuCompositor::new().expect("a GPU");
     for (time, content) in [(0.5, 0.5), (1.6, 1.0), (2.5, 0.5)] {
