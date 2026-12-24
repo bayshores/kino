@@ -1161,7 +1161,7 @@ pub(crate) fn light_around(
             corner(x0, y0),
         );
         let seen = a.1 - b.1 - c.1 + d.1;
-        (seen > 0.5).then(|| (a.0 - b.0 - c.0 + d.0) / seen)
+        (seen > 0.5).then_some((a.0 - b.0 - c.0 + d.0) / seen)
     }
 }
 

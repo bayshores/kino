@@ -1001,7 +1001,7 @@ pub(crate) async fn look_critique(look: PacketLook<'_>) -> Result<ToolResponse, 
         .filter(|f| {
             !f.waived && (f.severity == Severity::Error || BRIEF_RULES.contains(&f.rule.as_str()))
         })
-        .filter(|f| f.at.is_none_or(&in_range))
+        .filter(|f| f.at.is_none_or(in_range))
         .collect();
     listed.sort_by(|a, b| {
         (a.severity != Severity::Error)

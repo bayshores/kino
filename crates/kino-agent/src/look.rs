@@ -1752,7 +1752,7 @@ pub(crate) fn found_clip_label(
         .to_string();
     let candidate = extra
         .get("candidate")
-        .and_then(&text)
+        .and_then(text)
         .filter(|c| !c.is_empty());
     let list: &[Value] = footage
         .and_then(|f| f["candidates"].as_array())

@@ -4543,7 +4543,7 @@ fn reveal_uniform_params(
     if !rev.is_general {
         let is_radial = matches!(st.shape.as_deref(), Some("radial"));
         let mode = if is_radial { 2.0 } else { 1.0 };
-        let angle_deg = st.angle.unwrap_or_else(|| match st.direction.as_str() {
+        let angle_deg = st.angle.unwrap_or(match st.direction.as_str() {
             "right" => 0.0,
             "down" => 90.0,
             "left" => 180.0,

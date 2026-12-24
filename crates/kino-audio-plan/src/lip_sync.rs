@@ -562,7 +562,7 @@ pub fn score(clip: &ClipFrames, voice: &[VoiceStep], shown: &[Option<usize>]) ->
         result.lips += 1;
         result.lips_met += usize::from(met);
     }
-    let share = |hit: usize, all: usize| (all > 0).then(|| hit as f64 / all as f64);
+    let share = |hit: usize, all: usize| (all > 0).then_some(hit as f64 / all as f64);
     result.open = share(opened, open);
     result.closed = share(shut, closed);
     result

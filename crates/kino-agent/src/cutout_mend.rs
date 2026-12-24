@@ -277,7 +277,7 @@ impl Mender {
                 like += usize::from(gap <= LIKE);
             }
         }
-        (2 * known >= pixels.len().max(1)).then(|| like as f64 / known as f64)
+        (2 * known >= pixels.len().max(1)).then_some(like as f64 / known as f64)
     }
 
     /// Whether a part has the color of the background beside it.
