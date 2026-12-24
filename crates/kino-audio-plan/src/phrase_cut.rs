@@ -13,7 +13,7 @@ use crate::beats::{Onset, bar_index_at};
 use crate::common::round3;
 use crate::music::{
     FitMusicOp, FitMusicPiece, FitMusicPlan, FitMusicPlanInput, MusicMap, PlacedSection,
-    SectionPart, build_music_map, fit_fail, place_sections,
+    SectionPart, SongShape, build_music_map, fit_fail, latest_start_in_scene, place_sections,
 };
 use crate::song_map::alike;
 
@@ -109,7 +109,7 @@ impl PhraseCut {
         )
     }
 
-    fn joins(&self) -> &'static str {
+    pub fn joins(&self) -> &'static str {
         if self.chord.is_some() {
             "one join, on a bar line"
         } else {
@@ -258,6 +258,76 @@ fn stands_still(scene: &Scene, songs: &HashSet<String>) -> Option<String> {
     None
 }
 
+/// The picture of `scene`, which nobody speaks in, as a song has to meet it: its key moment is at
+/// `payoff`, else where its last move starts. An error says why it cannot follow a song.
+pub fn picture_of(doc: &Document, scene: &Scene, payoff: Option<f64>) -> Result<Picture, String> {
+    let songs = (scene.layers.iter())
+        .filter(|layer| crate::common::is_music_layer(layer, scene, None, false))
+        .map(|layer| layer.id.clone())
+        .collect();
+    if let Some(why) = stands_still(scene, &songs) {
+        return Err(why);
+    }
+    let seconds = scene.duration;
+    let (last, _) = latest_start_in_scene(doc, scene, &songs, seconds);
+    let payoff = payoff.unwrap_or(last);
+    if payoff <= 0.0 || payoff >= seconds {
+        return Err("nothing moves in it yet".into());
+    }
+    Ok(Picture {
+        seconds,
+        payoff,
+        last,
+    })
+}
+
+/// Why a song has no cut by whole phrases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoCut {
+    NoBars,
+    /// Only its start was measured, so its ending is not known.
+    EndingUnheard,
+    NoLastChord,
+    NoPhrasesFit,
+}
+
+impl std::fmt::Display for NoCut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoBars => "the song has no measured bars",
+            Self::EndingUnheard => "only the song's start was measured, not its ending",
+            Self::NoLastChord => {
+                "the song has no last chord that rings out alone (it fades, or stops)"
+            }
+            Self::NoPhrasesFit => {
+                "no whole phrases of the song fit the picture's length and payoff"
+            }
+        })
+    }
+}
+
+/// The song's map, its last chord, and its cuts for `picture`, the best first (never empty).
+pub fn song_cuts(
+    shape: &SongShape,
+    picture: Picture,
+    drop: Option<f64>,
+) -> Result<(MusicMap, f64, Vec<PhraseCut>), NoCut> {
+    let map = build_music_map(shape, "")
+        .filter(|map| map.chroma.is_some())
+        .ok_or(NoCut::NoBars)?;
+    if !shape.whole {
+        return Err(NoCut::EndingUnheard);
+    }
+    let chord = map.chord.ok_or(NoCut::NoLastChord)?;
+    let last = shape.bars.as_ref().and_then(|bars| bars.last.as_ref());
+    let end = last.and_then(|last| last.end).unwrap_or(map.seconds);
+    let cuts = phrase_cuts(&map, chord, end, picture, drop);
+    if cuts.is_empty() {
+        return Err(NoCut::NoPhrasesFit);
+    }
+    Ok((map, chord, cuts))
+}
+
 /// Plan "phrases": the best cut by whole phrases, and how the picture follows it.
 pub(crate) fn plan_phrases(
     op: &FitMusicOp,
@@ -276,29 +346,22 @@ pub(crate) fn plan_phrases(
             "plan \"phrases\" moves the picture to the song, and this scene cannot move: {why}. {ELSE}."
         )));
     }
-    let map = build_music_map(&op.shape, "")
-        .filter(|map| map.chroma.is_some())
-        .ok_or_else(|| fit_fail(format!("the song has no measured bars: {ELSE}.")))?;
-    let last = op.shape.bars.as_ref().and_then(|bars| bars.last.as_ref());
-    let end = last.and_then(|last| last.end).unwrap_or(input.seconds);
-    let chord = map.chord.ok_or_else(|| {
-        fit_fail(format!(
-            "the song has no last chord that rings out alone (it fades, or stops): {ELSE}."
-        ))
-    })?;
     let picture = Picture {
         seconds: scene.duration,
         payoff: input.payoff,
         last: input.floor,
     };
-    let cuts = phrase_cuts(&map, chord, end, picture, op.drop);
-    let Some(cut) = cuts.first().cloned() else {
-        return Err(fit_fail(format!(
-            "no whole phrases of the song fit {} s with the payoff at {} s: move the payoff, or {ELSE}.",
-            round3(picture.seconds),
-            round3(picture.payoff)
-        )));
-    };
+    let (map, chord, cuts) = song_cuts(&op.shape, picture, op.drop).map_err(|why| {
+        fit_fail(match why {
+            NoCut::NoPhrasesFit => format!(
+                "no whole phrases of the song fit {} s with the payoff at {} s: move the payoff, or {ELSE}.",
+                round3(picture.seconds),
+                round3(picture.payoff)
+            ),
+            why => format!("{why}: {ELSE}."),
+        })
+    })?;
+    let cut = cuts[0].clone();
     let pieces = cut.pieces();
     let lands = round3(cut.payoff - cut.from);
     let parts: Vec<SectionPart> = (map.sections.iter().filter(|part| part.bar > 0))
@@ -510,7 +573,7 @@ pub fn phrase_cuts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::music::{FitMusicPlanKind, SongShape, apply_fit_music};
+    use crate::music::{FitMusicPlanKind, apply_fit_music};
     use serde_json::json;
 
     /// 41 bars at 120 beats a minute from 1 s on: a quiet part in bars 20 to 23, the full song from

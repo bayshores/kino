@@ -2144,7 +2144,7 @@ fn clock_fmt(time: f64) -> String {
     format!("{}:{:02}", total / 60, total % 60)
 }
 
-fn latest_start_in_scene(
+pub(crate) fn latest_start_in_scene(
     document: &Document,
     scene: &Scene,
     song_ids: &HashSet<String>,

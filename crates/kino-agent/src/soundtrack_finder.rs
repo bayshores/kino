@@ -27,6 +27,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chrono::Utc;
 use kino_audio_plan::beats::{SongSection, analyze_beats};
 use kino_audio_plan::music::{song_payoff, stretch_drop};
+use kino_audio_plan::phrase_cut::{Picture, picture_of};
 use kino_audio_plan::song_shape::song_shape;
 use kino_ml::catalogs::MUSIC_LANES;
 use kino_ml::embeddings::{
@@ -41,6 +42,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::AgentService;
 use crate::ref_fetch::{BOT_CHECK, NO_JS_RUNTIME};
+use crate::song_cut_fit;
 use crate::taste_file::{self, Taste};
 use crate::types::{AgentError, CallerContext, ToolResponse};
 
@@ -2144,6 +2146,7 @@ pub(crate) fn compare_text(candidate: &Value, c: &StoryComparison) -> String {
             .join(", ")
     };
     lines.push(format!("  the window: {sec_text} · vocal {vocal_text}"));
+    lines.extend(song_cut_fit::line(&candidate["measure"]));
     if c.beats.len() > 1 {
         let sign = if c.rise >= 0 { "+" } else { "" };
         let beat_str = c
@@ -2381,7 +2384,10 @@ pub(crate) fn story_score(
     } else {
         0.0
     };
-    let score = clamp100(100.0 * (0.45 * drop + 0.35 * rise + 0.2 * cover) - 40.0 * clash);
+    let shape = 0.45 * drop + 0.35 * rise + 0.2 * cover;
+    // A song that cannot be cut cleanly to a drawn picture is heard as a bad edit.
+    let shape = song_cut_fit::score(measure).map_or(shape, |cut| 0.5 * shape + 0.5 * cut);
+    let score = clamp100(100.0 * shape - 40.0 * clash);
     StoryScore {
         score,
         drop,
@@ -2571,7 +2577,7 @@ pub(crate) fn rank_songs(
             let story_sc = story_score(measure, &comparison, spoken, story.length);
             let vector = centered.get(&id);
             let lane = lane_of(&id);
-            let mut why = Vec::new();
+            let mut why = Vec::from_iter(song_cut_fit::why(measure));
             let own = if taste.liked.iter().any(|i| i["id"].as_str() == Some(&id)) {
                 Some("liked")
             } else if taste.rejected.iter().any(|i| i["id"].as_str() == Some(&id)) {
@@ -3873,6 +3879,7 @@ async fn measure_candidate(svc: &AgentService, candidate: &Value) -> Result<Valu
             if !whole {
                 shape["whole"] = json!(false);
             }
+            song_cut_fit::keep_bars(&data_dir, &cand_id, &shape);
             let shape_sections = shape
                 .get("sections")
                 .and_then(Value::as_array)
@@ -4178,6 +4185,8 @@ struct SoundtrackCtx<'a> {
     doc: Document,
     state: AgentState,
     story: StorySpec,
+    /// The picture a song is cut to, or why it cannot follow one.
+    picture: Result<Picture, String>,
     spoken: Vec<[f64; 2]>,
     kept: Vec<Value>,
     taste: Taste,
@@ -4219,7 +4228,17 @@ impl<'a> SoundtrackCtx<'a> {
                 plural(self.story.beats.len(), "beat")
             )
         };
-        format!("story: {beats_words} · {}s", fmt_num(self.story.length))
+        let cuts = match &self.picture {
+            Ok(picture) => format!(
+                " · each cut: is fit_music {{layer, payoff:{}, plan:\"phrases\"}}",
+                fmt_num(picture.payoff)
+            ),
+            Err(why) => format!(" · songs not checked for a clean cut to this video: {why}"),
+        };
+        format!(
+            "story: {beats_words} · {}s{cuts}",
+            fmt_num(self.story.length)
+        )
     }
 
     fn brief_line(&self) -> Option<String> {
@@ -4359,10 +4378,18 @@ pub(crate) async fn handle(
         .cloned()
         .unwrap_or_default();
     let had_junk = raw_candidates.iter().any(is_youtube_junk);
-    let kept: Vec<Value> = raw_candidates
+    let mut kept: Vec<Value> = raw_candidates
         .into_iter()
         .filter(|e| !is_youtube_junk(e))
         .collect();
+    let payoff = (story.beats.len() > 1).then(|| story.beats[story.beats.len() - 1].from);
+    let picture = match scene {
+        Some(scene) if spoken.is_empty() => picture_of(&doc, scene, payoff),
+        _ => Err("someone speaks in it".to_string()),
+    };
+    for song in &mut kept {
+        song_cut_fit::mark(&svc.config().data_dir, picture.as_ref().ok(), song);
+    }
 
     // Parse optional brief update (`brief` or `explore: {want, not}`).
     let existing_brief = state
@@ -4435,6 +4462,7 @@ pub(crate) async fn handle(
         doc,
         state,
         story,
+        picture,
         spoken,
         kept,
         taste,
@@ -4660,6 +4688,11 @@ async fn handle_measure(
         obj.remove("queued");
         obj.remove("failed");
     }
+    song_cut_fit::mark(
+        &sc.svc.config().data_dir,
+        sc.picture.as_ref().ok(),
+        &mut measured,
+    );
     let compare = compare_to_story(&measure, &sc.story);
     let next: Vec<Value> = sc
         .kept

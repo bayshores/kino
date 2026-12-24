@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 This becomes 0.2.3.
 
 ### Added
+- Found songs are ranked by whether they can be cut cleanly to a drawn video, too: the answer says where the song would start, how it is joined, and how much the picture's speed changes (#323).
 - `fit_music {plan:"phrases"}` cuts a song by whole phrases for a drawn video: it starts where a phrase starts, has one join at most, and ends on the song's own last chord, which rings out. The song plays as recorded; the picture's length and speed change a little to follow it (#324).
 - kino films a web page or a Mac app: the agent opens it, clicks through it and records it, and the clips land in the video. It asks before it opens a Mac app. A red frame shows when the camera runs, and the person can pause it, stop it, send it to another address or have a clip filmed again (#243).
 - Notes sent while a team of agents works reach every agent right away. Pause all and Stop all act on the whole team.

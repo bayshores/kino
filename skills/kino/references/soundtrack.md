@@ -71,6 +71,12 @@ brief decide first; story fit only orders songs inside that (fit = 75% preferenc
   to 2 cinematic songs here". The person's own "use" is 90 or more, "no" 15 or less. Songs without
   an embedding compare by tempo and 5 features.
 - brief: closeness to `want` minus closeness to each `not` (see below).
+- cut (a drawn video without speech, a clip with sound or a moving camera): can this song be cut by
+  whole phrases to its own last chord, with the picture following it? The `cut:` line says from
+  where and with how many joins; `fit_music {plan:"phrases"}` does it after the import. It is half
+  the story score: no clean cut counts 0, and "not known" (the song runs over the 4 min kino
+  measures, or was measured before) stands between. The first line says why when a video is not
+  checked. It says nothing about the mood: offer three on the real video, the person picks by ear.
 - Taste and brief are spread over the candidates, so fits differ; story: drop near the payoff,
   energy rising to the payoff beat, long enough; sung vocals over spoken lines count against.
 
