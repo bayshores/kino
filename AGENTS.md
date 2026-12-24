@@ -143,6 +143,11 @@ cargo run --release -p kino-app -- --snapshot /tmp/kino-snap.png         # offsc
 - No small gray labels (Rule R8): never set small dimmed text beside or under a value, such as a
   gray "of 0:46" next to the time. Give facts people need (such as the video length) full size and
   full-strength ink; remove the rest.
+- Words pass the bar test (Rule R9): app text, docs, release notes, the site and videos about kino.
+  Say the line out loud once to a friend who has never heard of kino. They can say back what it
+  means, a person would really talk like that (no ad, riddle or manual), and it needs neither the
+  picture nor the line before it. The writer never judges their own line: give the words alone to a
+  reader without background (a new agent with no context) and rewrite what comes back wrong.
 - When a tool or op changes, update `skills/kino/SKILL.md` and `skills/kino/references/fields.md`
   in the same change and keep its examples runnable (checked by `.github/workflows/ci.yml` and
   `kino-cli` op-sheet sync tests).
