@@ -98,7 +98,10 @@ its gap: stripes of 150 px with gaps of 150 px may go 1000 px a second, not 1100
 
 - Count it yourself for layers that slide. `check` measures programs, clips, cuts and what blinks, not a move.
 - It helps to go slower, or to bring the two sides closer in brightness: black over gray (#808080), or light gray
-  (#CCCCCC) over near white. Parts and gaps under about 120 px together (at 1080p) blend and do not count.
+  (#CCCCCC) over near white.
+- Narrow stripes are no way out. Under about 120 px for a part and its gap (at 1080p) they are too fine for
+  the count of `check`, not safe. More than five clear pairs of stripes are a risk of their own when they
+  stand still over more than 40% of the screen, or turn back, shake or blink over more than 25% of it.
 - It does not help to blur the move, or to make the gaps narrow: 30 px gaps still flash 6 times a second
   at 1800 px a second.
 
