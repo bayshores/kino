@@ -33,6 +33,7 @@ A note you send while the team works reaches every agent right away.
 ![team 1072 394 350](whats-new/2026-12-23-team.jpg)
 
 - Your app icon stays when kino is closed.
+- Drawn characters are cut out with cleaner edges.
 - What's new is a small card with pictures.
 - Say yes to an agent right in Claude Code.
 - Agents line things up with what is already there.

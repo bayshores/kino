@@ -1,5 +1,6 @@
 {
   "allowed": {
+    "THIRD_PARTY_NOTICES.md": "license credits name the projects they are for",
     "crates/kino-agent/src/direction_lock.rs": "the words are matched in a person's request",
     "crates/kino-agent/src/footage_finder.rs": "the words are matched in video titles",
     "crates/kino-agent/src/order.rs": "the words are matched in a person's request",

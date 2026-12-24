@@ -664,6 +664,8 @@ pub struct CutoutEnginesInfo {
     pub pick: bool,
     #[serde(default)]
     pub depth: bool,
+    #[serde(default)]
+    pub run: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

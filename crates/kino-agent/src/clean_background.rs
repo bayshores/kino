@@ -1254,6 +1254,7 @@ pub(crate) const PAINTER: LocalModel = LocalModel {
     name: "the painting model",
     folder: "hf/Carve/LaMa-ONNX",
     setting: "KINO_PAINT_DOWNLOAD",
+    library: true,
     files: &[(
         "",
         WhisperModelSpec {
@@ -1271,8 +1272,8 @@ pub(crate) fn painter(data_dir: Result<PathBuf, String>) -> Box<Painter<'static>
     let loading = std::thread::spawn(move || {
         let data_dir = data_dir?;
         let runtime = OnnxRuntimeManager::new().with_search_root(data_dir.clone());
-        let folder = data_dir.join("models").join(PAINTER.folder);
-        Inpainter::load(&runtime, &folder.join(PAINTER.files[0].1.file)).map_err(|e| e.to_string())
+        let file = PAINTER.home(&data_dir).join(PAINTER.files[0].1.file);
+        Inpainter::load(&runtime, &file).map_err(|e| e.to_string())
     });
     let mut loading = Some(loading);
     let mut loaded = Err("the painting model is not loaded".to_string());

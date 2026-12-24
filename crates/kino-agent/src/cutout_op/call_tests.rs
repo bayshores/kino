@@ -31,6 +31,59 @@ async fn a_part_with_no_subject_is_tried_once() {
     assert!(notes.is_empty(), "{notes:?}");
 }
 
+/// A drawn clip through the models: `KINO_DRAWN_CLIP=<file> KINO_DRAWN_MODELS=<folder with both
+/// .mlpackage> KINO_CUTOUT_HELPER=<helper> cargo test --release -p kino-agent -- --ignored drawn_clip`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "reads a clip and the models named by hand"]
+async fn a_drawn_clip_is_cut_out_as_a_drawing() {
+    let named = |name: &str| std::path::PathBuf::from(std::env::var(name).expect(name));
+    let ws = TempWorkspace::new("cutout-drawn");
+    let svc = ws.service();
+    let home = svc.config().data_dir.join("models/kino/drawn-figures");
+    std::fs::create_dir_all(&home).expect("folder");
+    for model in ["finder.mlpackage", "refiner.mlpackage"] {
+        std::os::unix::fs::symlink(named("KINO_DRAWN_MODELS").join(model), home.join(model))
+            .expect("the model");
+    }
+    let call = async |verb, input: Value| {
+        let caller = CallerContext::for_channel("test");
+        let answer = svc.call(verb, input, caller).await.expect("call");
+        assert!(answer.ok, "{}", answer.text);
+        answer
+    };
+    let made = json!({ "action": "create", "name": "Drawn" });
+    let made = call(ToolVerb::Project, made).await;
+    let project = made.data["project"].as_str().or(made.data["id"].as_str());
+    let project = project.expect("project").to_string();
+    let clip = named("KINO_DRAWN_CLIP");
+    let import = json!({ "action": "import", "file": clip, "project": project });
+    let src = call(ToolVerb::Project, import).await.data["media"]["src"].clone();
+    // A box to drop is cleared, whatever the models find there.
+    let ops = json!([
+        { "op": "add_layer", "layerType": "video", "name": "Shot",
+          "properties": { "src": src, "x": 0, "y": 0, "width": 1920, "height": 1080 } },
+        { "op": "cut_out", "layer": "Shot", "drop": [[40, 40, 20, 20]] },
+    ]);
+    let cut = call(ToolVerb::Edit, json!({ "project": project, "ops": ops })).await;
+    assert!(cut.text.contains("(drawn engine"), "{}", cut.text);
+    let entry = svc.store().get_project(&project).await.expect("read");
+    let layers = entry.expect("project").document.scenes[0].layers.clone();
+    let copy = layers.iter().find(|l| l.name == "Shot-subject");
+    let (_, file) =
+        crate::track_op::library_file(&svc, copy.expect("Shot-subject")).expect("the file");
+    let seen = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-c:v", "libvpx-vp9", "-i"])
+        .arg(&file)
+        .args(["-vf", "alphaextract,scale=100:100", "-frames:v", "1"])
+        .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        .output()
+        .expect("ffmpeg")
+        .stdout;
+    let solid = seen.iter().filter(|v| **v > 200).count();
+    assert!((500..9000).contains(&solid), "{solid} of 10000 are figure");
+    assert!((45..55).all(|y| seen[y * 100 + 45..y * 100 + 55].iter().all(|v| *v < 20)));
+}
+
 /// cut_out with the helper: a red square on navy, as a picture and as a clip. The picture's
 /// subject and matte become PNGs; the clip's subject a WebM whose copy sits above the text
 /// that behind names, and a later op of the same edit names the new layer.

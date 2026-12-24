@@ -1,12 +1,14 @@
 // kino-cutout: finds the subject of each picture with Apple's Vision framework and writes it as a
 // matte (white where the subject is, black elsewhere). Nothing leaves the computer and nothing is
-// downloaded: the models are part of macOS (--depth reads a model file that kino fetched).
+// downloaded: the models are part of macOS (--depth and --run read a model file that kino fetched).
 //
 // Usage: kino-cutout --width <w> --height <h> --engine subject|person [--quality accurate|balanced] [--instances]
 //        kino-cutout --engines      (prints which engines this Mac has, as one JSON line)
 //        kino-cutout --version
 //        kino-cutout --track --width <w> --height <h> --box <x,y,w,h> [--level accurate|fast]
 //        kino-cutout --depth --model <mlpackage> --width <w> --height <h>
+//        kino-cutout --drawn --width <w> --height <h>
+//        kino-cutout --run --model <mlpackage>
 //        kino-cutout --stabilize motion --input <video> [--side 640]
 //        kino-cutout --stabilize render --input <video> --output <mp4> --transforms <file> --zoom <z>
 //
@@ -23,6 +25,15 @@
 // --depth writes how near each part of a picture is, as w x h half floats a picture (more is
 // nearer; the model scales every picture on its own, kino lines them up afterwards). The size must
 // be the model's own. The model is compiled once, beside its file.
+//
+// --drawn says how much each picture looks like an illustration to macOS's own picture classifier:
+// one number from 0 to 1 a line.
+//
+// --run answers with what a model says about square pictures; kino reads the numbers itself
+// (crates/kino-agent/src/drawn_finder.rs and drawn_edges.rs). Each request on standard input is the
+// side as four bytes (little endian) and then as many pictures of side x side x 4 bytes as the
+// model takes at once. The answer is each output of the model, in the order of their names: its
+// size in bytes as four bytes, then its half floats. The model runs on the graphics chip.
 //
 // --track follows one object through the pictures with VNTrackObjectRequest (macOS 10.13 and
 // later). The box is where the object is on the first picture, as fractions of the picture from
@@ -55,7 +66,7 @@ import CoreVideo
 import Foundation
 import Vision
 
-let version = "6"
+let version = "7"
 
 func fail(_ message: String, code: Int32 = 1) -> Never {
     FileHandle.standardError.write(Data("kino-cutout: \(message)\n".utf8))
@@ -77,7 +88,7 @@ if arguments == ["--engines"] {
     if #available(macOS 14.0, *) { subject = true }
     var person = false
     if #available(macOS 12.0, *) { person = true }
-    print("{\"version\":\"\(version)\",\"macOS\":\"\(osVersion())\",\"subject\":\(subject),\"person\":\(person),\"track\":true,\"stabilize\":true,\"pick\":true,\"depth\":true}")
+    print("{\"version\":\"\(version)\",\"macOS\":\"\(osVersion())\",\"subject\":\(subject),\"person\":\(person),\"track\":true,\"stabilize\":true,\"pick\":true,\"depth\":true,\"run\":true}")
     exit(0)
 }
 
@@ -294,6 +305,92 @@ func renderSteadied(input: String, output outPath: String, transformsPath: Strin
     print("{\"frames\":\(frames)}")
 }
 
+/// The model at `path`, compiled once into a folder beside it.
+func openModel(_ path: String, on units: MLComputeUnits) -> MLModel {
+    let source = URL(fileURLWithPath: path)
+    let compiled = source.deletingPathExtension().appendingPathExtension("mlmodelc")
+    let settings = MLModelConfiguration()
+    settings.computeUnits = units
+    do {
+        if let ready = try? MLModel(contentsOf: compiled, configuration: settings) { return ready }
+        let made = try MLModel.compileModel(at: source)
+        try? FileManager.default.removeItem(at: compiled)
+        do { try FileManager.default.moveItem(at: made, to: compiled) } catch {
+            return try MLModel(contentsOf: made, configuration: settings)
+        }
+        return try MLModel(contentsOf: compiled, configuration: settings)
+    } catch {
+        fail("the model could not be opened: \(error.localizedDescription)")
+    }
+}
+
+/// --run: one answer for each request on standard input.
+@available(macOS 14.0, *)
+func runModel(_ path: String) {
+    let first = openModel(path, on: .cpuAndGPU)
+    guard let input = first.modelDescription.inputDescriptionsByName.first,
+          let shape = input.value.multiArrayConstraint?.shape.map(\.intValue), shape.count == 4, shape[3] == 4
+    else { fail("the model takes no pictures", code: 2) }
+    let outputs = first.modelDescription.outputDescriptionsByName.keys.sorted()
+    // One copy per picture size: a copy that is given another size prepares itself again (0.1 s).
+    var spare: MLModel? = first, models = [Int: MLModel]()
+    // Every byte as a half float.
+    var plain = (0..<256).map { Float($0) }, halves = [UInt16](repeating: 0, count: 256)
+    plain.withUnsafeMutableBytes { from in
+        halves.withUnsafeMutableBytes { to in
+            var a = vImage_Buffer(data: from.baseAddress!, height: 1, width: 256, rowBytes: 1024)
+            var b = vImage_Buffer(data: to.baseAddress!, height: 1, width: 256, rowBytes: 512)
+            vImageConvert_PlanarFtoPlanar16F(&a, &b, 0)
+        }
+    }
+    func send(_ count: Int) { withUnsafeBytes(of: UInt32(count).littleEndian) { writeExactly($0.bindMemory(to: UInt8.self).baseAddress!, 4) } }
+    var bytes = [UInt8](), head = [UInt8](repeating: 0, count: 4)
+    while readExactly(&head, 4) {
+        let side = head.reversed().reduce(0) { $0 << 8 | Int($1) }
+        guard side > 0, side <= 4096 else { fail("a side of \(side) pixels cannot be", code: 2) }
+        let count = shape[0] * side * side * 4
+        if bytes.count != count { bytes = [UInt8](repeating: 0, count: count) }
+        guard readExactly(&bytes, count) else { fail("the input ended before its pictures") }
+        let model = models[side] ?? spare ?? openModel(path, on: .cpuAndGPU)
+        (models[side], spare) = (model, nil)
+        autoreleasepool {
+            do {
+                let pictures = try MLMultiArray(shape: [shape[0], side, side, 4].map { NSNumber(value: $0) }, dataType: .float16)
+                pictures.withUnsafeMutableBytes { to, _ in
+                    let to = to.bindMemory(to: UInt16.self)
+                    for at in 0..<count { to[at] = halves[Int(bytes[at])] }
+                }
+                let answer = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: [input.key: MLFeatureValue(multiArray: pictures)]))
+                for name in outputs {
+                    guard let map = answer.featureValue(for: name)?.multiArrayValue, map.dataType == .float16 else { fail("the model answered in another form") }
+                    send(map.count * 2)
+                    writeRows(map)
+                }
+                fflush(stdout)
+            } catch {
+                fail("the model could not read a picture: \(error.localizedDescription)")
+            }
+        }
+    }
+}
+
+/// The numbers of `map` in order, without the gaps the graphics chip leaves between rows.
+@available(macOS 12.0, *)
+func writeRows(_ map: MLMultiArray) {
+    let shape = map.shape.map(\.intValue), strides = map.strides.map(\.intValue)
+    // How many of the last numbers lie next to each other.
+    var run = 1, solid = shape.count
+    while solid > 0, strides[solid - 1] == run { run *= shape[solid - 1]; solid -= 1 }
+    map.withUnsafeBytes { raw in
+        let base = raw.bindMemory(to: UInt8.self).baseAddress!
+        for index in 0..<(map.count / run) {
+            var left = index, offset = 0
+            for axis in (0..<solid).reversed() { offset += left % shape[axis] * strides[axis]; left /= shape[axis] }
+            writeExactly(base + offset * 2, run * 2)
+        }
+    }
+}
+
 if let mode = option("--stabilize") {
     guard let input = option("--input") else { fail("--stabilize needs --input <video>", code: 2) }
     if mode == "motion" {
@@ -305,15 +402,22 @@ if let mode = option("--stabilize") {
     }
     exit(0)
 }
+if arguments.contains("--run") {
+    guard #available(macOS 14.0, *) else { fail("--run needs macOS 14 or later", code: 3) }
+    guard let path = option("--model") else { fail("--run needs --model <mlpackage>", code: 2) }
+    runModel(path)
+    exit(0)
+}
 let tracking = arguments.contains("--track")
 let measuringDepth = arguments.contains("--depth")
+let sorting = arguments.contains("--drawn")
 let instances = arguments.contains("--instances")
 let usage = "usage: kino-cutout --width <w> --height <h> --engine subject|person [--quality accurate|balanced]"
 guard let width = Int(option("--width") ?? ""), let height = Int(option("--height") ?? ""),
       width > 0, height > 0, width <= 8192, height <= 8192 else { fail(usage, code: 2) }
 let engine = option("--engine") ?? "subject"
 let quality = option("--quality") ?? "accurate"
-guard tracking || measuringDepth || ["subject", "person"].contains(engine), ["accurate", "balanced"].contains(quality) else { fail(usage, code: 2) }
+guard tracking || measuringDepth || sorting || ["subject", "person"].contains(engine), ["accurate", "balanced"].contains(quality) else { fail(usage, code: 2) }
 if instances && engine != "subject" { fail("--instances needs --engine subject", code: 2) }
 
 let pictureBytes = width * height * 4
@@ -391,28 +495,9 @@ let strongest = UnsafeMutablePointer<UInt8>.allocate(capacity: matteBytes)
 let strongestScratch = UnsafeMutablePointer<UInt8>.allocate(capacity: matteBytes)
 setvbuf(stdout, nil, _IOFBF, 1 << 20)
 
-/// The model at `path`, compiled once into a folder beside it.
-func depthModel(_ path: String) -> MLModel {
-    let source = URL(fileURLWithPath: path)
-    let compiled = source.deletingPathExtension().appendingPathExtension("mlmodelc")
-    let settings = MLModelConfiguration()
-    settings.computeUnits = .cpuAndNeuralEngine
-    do {
-        if let ready = try? MLModel(contentsOf: compiled, configuration: settings) { return ready }
-        let made = try MLModel.compileModel(at: source)
-        try? FileManager.default.removeItem(at: compiled)
-        do { try FileManager.default.moveItem(at: made, to: compiled) } catch {
-            return try MLModel(contentsOf: made, configuration: settings)
-        }
-        return try MLModel(contentsOf: compiled, configuration: settings)
-    } catch {
-        fail("the depth model could not be opened: \(error.localizedDescription)")
-    }
-}
-
 if measuringDepth {
     guard let path = option("--model") else { fail("--depth needs --model <mlpackage>", code: 2) }
-    let model = depthModel(path)
+    let model = openModel(path, on: .cpuAndNeuralEngine)
     guard let input = model.modelDescription.inputDescriptionsByName.keys.first,
           let output = model.modelDescription.outputDescriptionsByName.keys.first else { fail("the depth model has no picture input") }
     while readExactly(picture, pictureBytes) {
@@ -431,6 +516,21 @@ if measuringDepth {
                 fflush(stdout)
             } catch {
                 fail("the depth model could not read a picture: \(error.localizedDescription)")
+            }
+        }
+    }
+    exit(0)
+}
+
+if sorting {
+    let request = VNClassifyImageRequest()
+    while readExactly(picture, pictureBytes) {
+        autoreleasepool {
+            do {
+                try VNImageRequestHandler(cvPixelBuffer: pixelBuffer(from: picture), options: [:]).perform([request])
+                print(request.results?.first { $0.identifier == "illustrations" }?.confidence ?? 0)
+            } catch {
+                fail("Vision could not sort a picture: \(error.localizedDescription)")
             }
         }
     }

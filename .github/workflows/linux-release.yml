@@ -31,6 +31,8 @@ env:
 jobs:
   build:
     name: Linux download
+    # A release of kino is named v0.2.3. Others hold files that kino fetches, such as its models.
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
     # The program needs the C library (glibc) of this machine or a newer one: 2.35.
     runs-on: ubuntu-22.04
     timeout-minutes: 45
