@@ -1218,6 +1218,25 @@ impl Picked {
         })
     }
 
+    /// The matte of everyone who was not picked, of the frame `matte` just unpacked. None where
+    /// nothing was picked or Vision found no one.
+    fn others(&self, index: usize, pixels: usize, unpacked: &[u8]) -> Option<Vec<u8>> {
+        let (matte, rest) = unpacked.split_at_checked(pixels)?;
+        let others = match self.keeps.get(index) {
+            Some(keep) => crate::cutout_pick::other_objects(matte, rest, keep),
+            None => rest.to_vec(),
+        };
+        (others.len() == pixels && !(is_empty(matte) && is_empty(&others))).then_some(others)
+    }
+
+    /// The frame as it is kept for the next cut-out: the picked objects, then the others.
+    fn packed(&self, index: usize, pixels: usize) -> Vec<u8> {
+        let mut unpacked = Vec::new();
+        let mut planes = self.matte(index, pixels, &mut unpacked).unwrap_or_default();
+        planes.extend(self.others(index, pixels, &unpacked).unwrap_or_default());
+        crate::cutout_pick::pack(&planes)
+    }
+
     /// What the receipt says of a pick: the frame, the objects, and the lost and weak spans in
     /// file seconds.
     fn report(&self, fps: f64) -> Value {
@@ -2074,21 +2093,35 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
         .as_ref()
         .filter(|_| job.video && picked.is_none_or(|p| p.report.is_none()));
     let (mut raw, mut raw_bytes) = (Vec::new(), 0u64);
+    // Taking the figure out leaves the others whole: each picture's alpha says where they are.
+    let alone = job.output == Output::Background;
+    let mut others: Option<Vec<u8>> = None;
     // The next frame; when it need not wait, only one that is there already.
     let mut next = |wait: bool| -> Option<Result<Frame, String>> {
         let (Some(picked), Some(decoded)) = (picked, decoded_here.as_mut()) else {
-            return if wait {
+            let mut frame = if wait {
                 frames.recv().ok()
             } else {
                 frames.try_recv().ok()
             };
+            if let (true, Some(Ok((_, picture)))) = (alone, frame.as_mut()) {
+                clean_background::mark_others(picture, None);
+            }
+            return frame;
         };
         // The kept objects of this frame's matte, and its picture decoded again.
         let matte = picked.matte(index, w * h, &mut unpacked)?;
+        // Where Vision lost everyone, the others are where they were.
+        others = picked.others(index, w * h, &unpacked).or(others.take());
         index += 1;
         let mut picture = vec![0u8; w * h * 4];
         Some(match read_frame(decoded, &mut picture) {
-            Ok(true) => Ok((matte, picture)),
+            Ok(true) => {
+                if alone {
+                    clean_background::mark_others(&mut picture, others.as_deref());
+                }
+                Ok((matte, picture))
+            }
             Ok(false) => Err("FFmpeg gave fewer frames the second time.".into()),
             Err(e) => Err(format!("FFmpeg: {e}")),
         })
@@ -2127,8 +2160,12 @@ fn run_cutout(job: &Job, picked: Option<&Picked>) -> Result<Made, String> {
             left += some.len();
         }
         if keep_mattes.is_some() && raw_bytes <= MAX_KEPT_MATTES / 2 {
-            let packed: Vec<_> = (some.par_iter())
-                .map(|(matte, _)| crate::cutout_pick::pack(matte))
+            let from = taken - some.len();
+            let packed: Vec<_> = (some.par_iter().enumerate())
+                .map(|(k, (matte, _))| match picked {
+                    Some(picked) => picked.packed(from + k, w * h),
+                    None => crate::cutout_pick::pack(matte),
+                })
                 .collect();
             raw_bytes += packed.iter().map(|p| p.len() as u64).sum::<u64>();
             raw.extend(packed);

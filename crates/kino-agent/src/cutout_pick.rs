@@ -148,6 +148,12 @@ pub fn keep_labels(matte: &[u8], labels: &[u8], keep: &Keep) -> Vec<u8> {
         .collect()
 }
 
+/// The matte of the objects that were not picked.
+pub fn other_objects(matte: &[u8], labels: &[u8], keep: &Keep) -> Vec<u8> {
+    let others = (1..=255).filter(|label| !keep.contains(label)).collect();
+    keep_labels(matte, labels, &others)
+}
+
 #[derive(Clone, Copy, Default)]
 struct Kept {
     area: usize,
@@ -325,6 +331,8 @@ mod tests {
         let matte = vec![255u8; w * h];
         let kept = keep_labels(&matte, &frames[1], &keeps[1]);
         assert_eq!((kept[10 * w + 5], kept[10 * w + 30]), (255, 0));
+        let others = other_objects(&matte, &frames[1], &keeps[1]);
+        assert_eq!((others[10 * w + 5], others[10 * w + 30]), (0, 255));
         let mut back = Vec::new();
         unpack(&pack(&frames[1]), &mut back);
         assert_eq!(back, frames[1]);

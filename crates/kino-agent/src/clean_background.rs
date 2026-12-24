@@ -3,7 +3,8 @@
 //! is measured here on the pixels outside the figure; what no frame shows is painted once by a
 //! local model (`Painter`) in one frame and carried to the others, so it stays put.
 //!
-//! Frames are RGBA here, and their alpha marks the hole (`HOLE`) or the picture (`OPEN`).
+//! Frames are RGBA here, and their alpha marks the hole (`HOLE`), the picture (`OPEN`) or someone
+//! else in it (`STAYS`): they are neither taken out nor shown in the hole.
 
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
@@ -41,6 +42,7 @@ const TOGETHER: usize = 480;
 
 const HOLE: u8 = 255;
 const OPEN: u8 = 0;
+const STAYS: u8 = 1;
 
 pub(crate) type Homography = [f64; 9];
 pub(crate) const STILL: Homography = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
@@ -539,12 +541,16 @@ impl Shot<'_> {
     }
 }
 
+/// How far past a matte its soft edge and the blur of its motion go, in pixels.
+fn reach(w: usize, h: usize) -> f64 {
+    (w.max(h) as f64 * 0.007).max(2.0)
+}
+
 /// The hole a matte leaves: every pixel the figure touches and a little around it (its soft edge
 /// and the blur of its motion hold some of it), as `HOLE` and `OPEN`.
 fn hole_of(matte: &[u8], w: usize, h: usize) -> Vec<u8> {
-    let reach = (w.max(h) as f64 * 0.007).max(2.0);
     let solid: Vec<u8> = matte.iter().map(|v| if *v > 8 { 255 } else { 0 }).collect();
-    let grown = crate::cutout_matte::grow(&solid, w, h, reach);
+    let grown = crate::cutout_matte::grow(&solid, w, h, reach(w, h));
     // What the figure closes in is the figure's too, as a gap in a matte would show it.
     let mut out = vec![HOLE; w * h];
     let edge = (0..w).flat_map(|x| [x, (h - 1) * w + x]);
@@ -903,7 +909,7 @@ impl<'a> Work<'a> {
 
     fn hole(&self, at: usize) -> Vec<u8> {
         (self.shot.frame(at).as_chunks::<4>().0.iter())
-            .map(|p| p[3])
+            .map(|p| if p[3] == HOLE { HOLE } else { OPEN })
             .collect()
     }
 
@@ -959,7 +965,7 @@ impl<'a> Work<'a> {
         for y in 0..bh {
             for x in 0..bw {
                 let (k, i) = (y * bw + x, (b[1] + y) * w + b[0] + x);
-                if near[i] == 0 || hole[i] == HOLE || cells[k].1 == 0 {
+                if near[i] == 0 || frame[i * 4 + 3] != OPEN || cells[k].1 == 0 {
                     continue;
                 }
                 let real = own(x, y);
@@ -984,7 +990,8 @@ impl<'a> Work<'a> {
         // What is still missing is a smooth mix of everything around it, until it is painted.
         let inside = |k: usize| hole[(b[1] + k / bw) * w + b[0] + k % bw] == HOLE;
         if (0..bw * bh).any(|k| inside(k) && cells[k].1 == 0) {
-            let known = |k: usize| !inside(k) || cells[k].1 > 0;
+            let open = |k: usize| frame[((b[1] + k / bw) * w + b[0] + k % bw) * 4 + 3] == OPEN;
+            let known = |k: usize| open(k) || inside(k) && cells[k].1 > 0;
             let value = (0..bw * bh).map(|k| match (inside(k), cells[k].1) {
                 (false, _) => own(k % bw, k / bw),
                 (true, 0) => [0.0; 3],
@@ -1045,7 +1052,9 @@ impl<'a> Work<'a> {
             };
             let (mut rgba, _) = self.whole(at);
             // One pixel more, so nothing is left between two sources.
-            let unknown: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+            let unknown: Vec<u8> = (rgba.as_chunks::<4>().0.iter())
+                .map(|p| if p[3] == HOLE { HOLE } else { OPEN })
+                .collect();
             let mut mask = crate::cutout_matte::grow(&unknown, w, h, 2.0);
             for (m, hole) in mask.iter_mut().zip(self.hole(at)) {
                 *m = (*m).min(hole);
@@ -1069,7 +1078,7 @@ impl<'a> Work<'a> {
                 read(&self.moving[at], small, u / w as f32, v / h as f32)[0] > UNLIKE
             };
             let hidden: Vec<bool> = (cut.par_iter().zip(&part_mask))
-                .map(|(i, m)| *m || loose(*i))
+                .map(|(i, m)| *m || rgba[i * 4 + 3] == STAYS || loose(*i))
                 .collect();
             let painted = match painter(cw, ch, &part, &hidden) {
                 Ok(painted) if painted.len() == part.len() => painted,
@@ -1152,13 +1161,31 @@ fn fill(
     Ok(filled)
 }
 
-/// A frame (BGRA) with its hole, from where its figure is.
+/// A frame (BGRA) with its hole, from where its figure is. Its alpha says who else is there
+/// (`mark_others`): the hole stops at them.
 pub(crate) fn holed(bgra: &[u8], matte: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let others: Vec<u8> = bgra.as_chunks::<4>().0.iter().map(|p| 255 - p[3]).collect();
+    let mut marks = hole_of(matte, w, h);
+    if others.iter().any(|v| *v > 0) {
+        let near = crate::cutout_matte::grow(&others, w, h, reach(w, h));
+        for (mark, (other, near)) in marks.iter_mut().zip(others.iter().zip(&near)) {
+            if *other >= 128 || *mark == OPEN && *near > 0 {
+                *mark = STAYS;
+            }
+        }
+    }
     let mut rgba = Vec::with_capacity(bgra.len());
-    for (p, hole) in (bgra.as_chunks::<4>().0.iter()).zip(hole_of(matte, w, h)) {
-        rgba.extend([p[2], p[1], p[0], hole]);
+    for (p, mark) in bgra.as_chunks::<4>().0.iter().zip(marks) {
+        rgba.extend([p[2], p[1], p[0], mark]);
     }
     rgba
+}
+
+/// Writes who else is in a frame (their matte) into its alpha, for `holed`; None: no one.
+pub(crate) fn mark_others(bgra: &mut [u8], others: Option<&[u8]>) {
+    for (i, p) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        p[3] = 255 - others.map_or(0, |o| o[i]);
+    }
 }
 
 /// Takes a clip's frames with their holes one by one and gives them back without the figure, a
@@ -1436,6 +1463,51 @@ mod tests {
         );
         assert_eq!((off.len(), report.rough.len()), (24, 0));
         assert!(off.iter().all(|v| *v < 2.0), "off the real wall by {off:?}");
+    }
+
+    #[test]
+    fn who_stands_beside_the_figure_stays_whole() {
+        // The figure is x 130 to 190; someone touches it from 190 to 230.
+        let within = |k: usize, a, b| (a..b).contains(&(k % W)) && (50..150).contains(&(k / W));
+        let matte: Vec<u8> = (0..W * H)
+            .map(|k| u8::from(within(k, 130, 190)) * 255)
+            .collect();
+        let others: Vec<u8> = (0..W * H)
+            .map(|k| u8::from(within(k, 190, 230)) * 255)
+            .collect();
+        let mut bgra: Vec<u8> = (0..W * H)
+            .flat_map(|k| match (within(k, 130, 190), within(k, 190, 230)) {
+                (true, _) => [255, 0, 255, 255],
+                (_, true) => [10, 20, 200, 255],
+                _ => [90, 90, 90, 255],
+            })
+            .collect();
+        mark_others(&mut bgra, Some(&others));
+        let folder = std::env::temp_dir().join(format!("kino-beside-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut hidden = 0;
+        let painter = |_: usize, _: usize, rgb: &[u8], mask: &[bool]| {
+            hidden = (rgb.as_chunks::<3>().0.iter().zip(mask))
+                .filter(|(p, m)| **p == [200, 20, 10] && !**m)
+                .count();
+            Ok([90, 90, 90].repeat(mask.len()))
+        };
+        let mut out = Vec::new();
+        let mut backdrop = Backdrop::new(W, H, folder.join("frames"), Box::new(painter));
+        backdrop
+            .push(&holed(&bgra, &matte, W, H), &mut out)
+            .unwrap();
+        backdrop.shot_ends(&mut out).unwrap();
+        drop(backdrop);
+        std::fs::remove_dir_all(&folder).unwrap();
+        let bad = |a, b, color: [u8; 3]| {
+            (out.as_chunks::<4>().0.iter().enumerate())
+                .filter(|(k, p)| within(*k, a, b) && (0..3).any(|c| p[c].abs_diff(color[c]) > 3))
+                .count()
+        };
+        assert_eq!(bad(190, 230, [200, 20, 10]), 0, "the other person changed");
+        assert_eq!(bad(130, 190, [90, 90, 90]), 0, "the figure is not gone");
+        assert_eq!(hidden, 0, "the model saw the other person");
     }
 
     #[test]

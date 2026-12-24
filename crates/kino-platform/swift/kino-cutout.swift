@@ -39,6 +39,7 @@
 // --instances (subject engine only): after each matte, a second w × h plane of instance labels: 0
 // where no instance is, else 1 + the index of the instance strongest at that pixel. kino keeps
 // only the instances an agent pointed at (cut_out points, backend/cutout/cutout.mjs).
+// People who touch are one instance to Vision; they get a label each here (splitPeople).
 //
 // Engines:
 //   subject  VNGenerateForegroundInstanceMaskRequest (macOS 14 and later): every salient object
@@ -55,7 +56,7 @@ import CoreVideo
 import Foundation
 import Vision
 
-let version = "6"
+let version = "8"
 
 func fail(_ message: String, code: Int32 = 1) -> Never {
     FileHandle.standardError.write(Data("kino-cutout: \(message)\n".utf8))
@@ -338,7 +339,10 @@ func writeExactly(_ buffer: UnsafePointer<UInt8>, _ count: Int) {
 }
 
 /// A BGRA pixel buffer holding one picture from standard input.
-func pixelBuffer(from bytes: UnsafePointer<UInt8>) -> CVPixelBuffer {
+func pixelBuffer(from bytes: UnsafePointer<UInt8>) -> CVPixelBuffer { pixelBuffer(from: bytes, width, height, row: width * 4) }
+
+/// A picture buffer of the `width` x `height` pixels at `bytes`, whose rows lie `row` bytes apart.
+func pixelBuffer(from bytes: UnsafePointer<UInt8>, _ width: Int, _ height: Int, row length: Int) -> CVPixelBuffer {
     var made: CVPixelBuffer?
     let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
     guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attributes, &made) == kCVReturnSuccess,
@@ -346,7 +350,7 @@ func pixelBuffer(from bytes: UnsafePointer<UInt8>) -> CVPixelBuffer {
     CVPixelBufferLockBaseAddress(buffer, [])
     let base = CVPixelBufferGetBaseAddress(buffer)!.assumingMemoryBound(to: UInt8.self)
     let stride = CVPixelBufferGetBytesPerRow(buffer)
-    for row in 0..<height { memcpy(base + row * stride, bytes + row * width * 4, width * 4) }
+    for row in 0..<height { memcpy(base + row * stride, bytes + row * length, width * 4) }
     CVPixelBufferUnlockBaseAddress(buffer, [])
     return buffer
 }
@@ -390,6 +394,131 @@ let labels = UnsafeMutablePointer<UInt8>.allocate(capacity: matteBytes)
 let strongest = UnsafeMutablePointer<UInt8>.allocate(capacity: matteBytes)
 let strongestScratch = UnsafeMutablePointer<UInt8>.allocate(capacity: matteBytes)
 setvbuf(stdout, nil, _IOFBF, 1 << 20)
+
+/// Vision gives people who touch one subject label. This splits each label that holds several
+/// people into one label per person. The people are looked for in a crop around the label, because
+/// small people are not told apart in the whole picture. A label with one person or none stays.
+///
+/// Now and then Vision counts a person twice or joins two for some frames. `before` holds the
+/// people of the last frame: a frame that does not show the same ones takes their places from it,
+/// for at most `patience` frames in a row, so someone who really comes or goes is taken up then.
+@available(macOS 14.0, *)
+func splitPeople(_ picture: UnsafePointer<UInt8>, _ labels: UnsafeMutablePointer<UInt8>, before: inout [UInt8], held: inout Int) {
+    let patience = 15
+    var boxes = [UInt8: (x0: Int, y0: Int, x1: Int, y1: Int)]()
+    for y in 0..<height {
+        for x in 0..<width where labels[y * width + x] != 0 {
+            let label = labels[y * width + x], b = boxes[label] ?? (x, y, x, y)
+            boxes[label] = (min(b.x0, x), b.y0, max(b.x1, x), y)
+        }
+    }
+    // A frame where Vision finds nothing keeps the people of the one before.
+    if boxes.isEmpty { return }
+    var next = Int(boxes.keys.max()!) + 1, unsteady = false
+    for (label, b) in boxes.sorted(by: { $0.key < $1.key }) {
+        let pad = max(b.x1 - b.x0, b.y1 - b.y0) / 4 + 8
+        let left = max(0, b.x0 - pad), top = max(0, b.y0 - pad)
+        let w = min(width, b.x1 + pad + 1) - left, h = min(height, b.y1 + pad + 1) - top
+        var owners = peopleIn(picture, labels, label, left, top, w, h)
+        var earlier = [UInt8](repeating: 0, count: w * h)
+        if !before.isEmpty {
+            for y in 0..<h {
+                for x in 0..<w where labels[(top + y) * width + left + x] == label { earlier[y * w + x] = before[(top + y) * width + left + x] }
+            }
+        }
+        if !samePeople(owners, earlier) {
+            unsteady = true
+            if held < patience {
+                owners = earlier
+                spread(&owners, over: labels, label, left, top, w, h)
+            }
+        }
+        // The first person keeps the label; the others get new ones.
+        var names = [UInt8: UInt8]()
+        for y in 0..<h {
+            for x in 0..<w where owners[y * w + x] != 0 {
+                let owner = owners[y * w + x]
+                if names[owner] == nil {
+                    if names.isEmpty { names[owner] = label } else if next <= 255 { names[owner] = UInt8(next); next += 1 } else { names[owner] = label }
+                }
+                labels[(top + y) * width + left + x] = names[owner]!
+            }
+        }
+    }
+    held = unsteady && held < patience ? held + 1 : 0
+    before = Array(UnsafeBufferPointer(start: labels, count: matteBytes))
+}
+
+/// Whether `now` shows the people of `earlier`, one for one. True when there were not several
+/// people here, or something else is here now (a cut), so `now` is taken as it is.
+func samePeople(_ now: [UInt8], _ earlier: [UInt8]) -> Bool {
+    var shared = [UInt8: [UInt8: Int]](), old = [UInt8: Int](), new = [UInt8: Int]()
+    for i in stride(from: 0, to: now.count, by: 3) {
+        if earlier[i] != 0 { old[earlier[i], default: 0] += 1 }
+        if now[i] != 0 { new[now[i], default: 0] += 1 }
+        if earlier[i] != 0 && now[i] != 0 { shared[earlier[i], default: [:]][now[i], default: 0] += 1 }
+    }
+    let people = old.filter { $0.value * 8 > old.values.max()! }.keys
+    if people.count < 2 { return true }
+    if !new.isEmpty && old.values.reduce(0, +) * 3 < new.values.reduce(0, +) { return true }
+    var taken = Set<UInt8>()
+    for person in people {
+        guard let match = shared[person]?.max(by: { $0.value < $1.value }),
+              match.value * 2 > old[person]!, match.value * 2 > new[match.key]!, taken.insert(match.key).inserted else { return false }
+    }
+    return taken.count == new.count
+}
+
+/// Gives each pixel of `label` that has no owner yet the nearest one.
+func spread(_ owners: inout [UInt8], over labels: UnsafePointer<UInt8>, _ label: UInt8, _ left: Int, _ top: Int, _ w: Int, _ h: Int) {
+    var queue = owners.indices.filter { owners[$0] != 0 }, at = 0
+    while at < queue.count {
+        let i = queue[at], x = i % w, y = i / w
+        at += 1
+        for (nx, ny) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] where nx >= 0 && ny >= 0 && nx < w && ny < h {
+            let n = ny * w + nx
+            if owners[n] == 0 && labels[(top + ny) * width + left + nx] == label { owners[n] = owners[i]; queue.append(n) }
+        }
+    }
+}
+
+/// Which person (1, 2, ...) each pixel of `label` in the crop belongs to; 0 outside the label.
+/// All 0 when the crop does not show at least two people.
+@available(macOS 14.0, *)
+func peopleIn(_ picture: UnsafePointer<UInt8>, _ labels: UnsafePointer<UInt8>, _ label: UInt8,
+              _ left: Int, _ top: Int, _ w: Int, _ h: Int) -> [UInt8] {
+    let none = [UInt8](repeating: 0, count: w * h)
+    let request = VNGeneratePersonInstanceMaskRequest()
+    let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer(from: picture + (top * width + left) * 4, w, h, row: width * 4), options: [:])
+    guard (try? handler.perform([request])) != nil, let found = request.results?.first, found.allInstances.count > 1 else { return none }
+    var owners = none, strongest = [Float](repeating: 0.1, count: w * h)
+    var areas = [Int](repeating: 0, count: found.allInstances.count + 1)
+    for (order, person) in found.allInstances.sorted().enumerated() {
+        guard let mask = try? found.generateScaledMaskForImage(forInstances: IndexSet(integer: person), from: handler),
+              CVPixelBufferGetPixelFormatType(mask) == kCVPixelFormatType_OneComponent32Float,
+              CVPixelBufferGetWidth(mask) == w, CVPixelBufferGetHeight(mask) == h else { return none }
+        CVPixelBufferLockBaseAddress(mask, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }
+        let row = CVPixelBufferGetBytesPerRow(mask)
+        for y in 0..<h {
+            let line = (CVPixelBufferGetBaseAddress(mask)! + y * row).assumingMemoryBound(to: Float.self)
+            for x in 0..<w where line[x] > strongest[y * w + x] && labels[(top + y) * width + left + x] == label {
+                strongest[y * w + x] = line[x]; owners[y * w + x] = UInt8(order + 1)
+            }
+        }
+    }
+    for owner in owners { areas[Int(owner)] += 1 }
+    areas[0] = 0
+    // A scrap much smaller than the largest person is not a person.
+    let real = areas.indices.filter { areas[$0] * 8 > areas.max()! }
+    guard real.count > 1 else { return none }
+    var renamed = [UInt8](repeating: 0, count: areas.count)
+    for (order, person) in real.enumerated() { renamed[person] = UInt8(order + 1) }
+    // What no one claimed (a bag, a shoe) goes to the nearest person.
+    for i in owners.indices { owners[i] = renamed[Int(owners[i])] }
+    spread(&owners, over: labels, label, left, top, w, h)
+    return owners
+}
 
 /// The model at `path`, compiled once into a folder beside it.
 func depthModel(_ path: String) -> MLModel {
@@ -476,6 +605,7 @@ if tracking {
 if engine == "subject" {
     guard #available(macOS 14.0, *) else { fail("the subject engine needs macOS 14 or later; use --engine person", code: 3) }
     let request = VNGenerateForegroundInstanceMaskRequest()
+    var peopleBefore = [UInt8](), peopleHeld = 0
     while readExactly(picture, pictureBytes) {
         autoreleasepool {
             let buffer = pixelBuffer(from: picture)
@@ -496,6 +626,7 @@ if engine == "subject" {
                                 strongest[i] = strongestScratch[i]; labels[i] = UInt8(order + 1)
                             }
                         }
+                        splitPeople(picture, labels, before: &peopleBefore, held: &peopleHeld)
                     }
                 } else {
                     memset(matte, 0, matteBytes)
