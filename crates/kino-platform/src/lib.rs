@@ -107,7 +107,7 @@ pub use shell::{
     desktop_link_url, format_dock_badge, is_allowed_external_url, is_outside_blocked,
     kino_mcp_config, launch_agent_sign_in, open_external_url, open_file, own_program,
     parse_desktop_link, reveal_in_finder, save_claude_desktop_bundle, set_dock_badge,
-    supports_liquid_glass, vscode_install_link, write_agent_sign_in_script,
+    supports_liquid_glass, vscode_install_link, write_agent_sign_in_script, write_script,
 };
 pub use updater::{
     AppUpdater, AppUpdaterState, DEFAULT_STARTUP_DELAY_MS, UpdateStatus, UpdaterConfig,

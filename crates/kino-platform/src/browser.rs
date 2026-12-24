@@ -394,7 +394,6 @@ impl BrowserHelper {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn actions_are_written_the_way_the_helper_reads_them() {
@@ -455,7 +454,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kino-browser-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let stand_in = dir.join("stand-in.sh");
-        std::fs::write(
+        crate::shell::write_script(
             &stand_in,
             r#"#!/bin/sh
 echo '{"event":"ready"}'
@@ -475,7 +474,6 @@ done
 "#,
         )
         .unwrap();
-        std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
         let browser = BrowserHelper::new(&stand_in);
         let page = BrowserOpen {
             store: "00000000-0000-4000-8000-000000000000".into(),

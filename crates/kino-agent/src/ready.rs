@@ -867,10 +867,8 @@ mod tests {
 
     fn write_stub_script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write stub script");
-        let mut perms = std::fs::metadata(&path).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&path, perms).expect("chmod stub script");
+        kino_platform::shell::write_script(&path, &format!("#!/bin/sh\n{body}\n"))
+            .expect("write stub script");
         path
     }
 

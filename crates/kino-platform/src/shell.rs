@@ -817,6 +817,34 @@ pub fn open_file(path: &Path) -> Result<(), PlatformError> {
     }
 }
 
+/// Writes a script only this person can read and start, ready to be started at once.
+///
+/// A child process writes it, so this one never has the file open. Linux refuses to start a file
+/// that is open for writing anywhere, and what another thread starts at that moment holds a copy of
+/// every open file until it runs ("Text file busy").
+#[cfg(unix)]
+pub fn write_script(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "umask 077; cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()?;
+    // The pipe closes at the end of this line, which ends `cat`.
+    let sent = (child.stdin.take()).map_or(Ok(()), |mut pipe| pipe.write_all(text.as_bytes()));
+    if !child.wait()?.success() {
+        let name = path.display();
+        return Err(std::io::Error::other(format!("could not write {name}")));
+    }
+    sent
+}
+
+#[cfg(not(unix))]
+pub fn write_script(path: &Path, text: &str) -> std::io::Result<()> {
+    std::fs::write(path, text)
+}
+
 /// Writes the private `0o700` `.command` script that runs the allowlisted sign-in command for
 /// `kind` in Terminal.app.
 pub fn write_agent_sign_in_script(
@@ -848,13 +876,7 @@ fi\n",
         kind.sign_in_command()
     );
 
-    std::fs::write(&script_path, contents)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o700))?;
-    }
-
+    write_script(&script_path, &contents)?;
     Ok(script_path)
 }
 
@@ -1290,6 +1312,40 @@ mod tests {
         let third = InstanceLock::acquire(&dir).expect("lock should succeed after drop");
         drop(third);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Only Linux refuses such a script: 1 to 7 starts in 100 when this process wrote it itself.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_script_starts_right_after_it_is_written_while_other_threads_start_programs() {
+        use std::process::Command;
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+        let dir = std::env::temp_dir().join(format!("kino-script-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let done = AtomicBool::new(false);
+        let codes: Vec<_> = std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while !done.load(Relaxed) {
+                        let _ = Command::new("true").status();
+                    }
+                });
+            }
+            let started = |n: usize| {
+                let script = dir.join(format!("{n}.sh"));
+                write_script(&script, "#!/bin/sh\nexit 7\n")?;
+                Command::new(&script).status().map(|status| status.code())
+            };
+            let codes = (0..500).map(started).collect();
+            done.store(true, Relaxed);
+            codes
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        let other: Vec<_> = (codes.iter().enumerate())
+            .filter(|(_, code)| !matches!(code, Ok(Some(7))))
+            .collect();
+        assert!(other.is_empty(), "{} of 500: {other:?}", other.len());
     }
 
     #[test]

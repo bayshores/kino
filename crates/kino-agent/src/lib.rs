@@ -1060,9 +1060,9 @@ mod tests {
         // Like a window past the first 60: only a call that names it lists it.
         let hidden = r#"{\"id\":12,\"app\":\"Maps\",\"bundleId\":\"com.apple.Maps\",\"width\":800,\"height\":600}"#;
         let helper = dir.join("kino-recorder.sh");
-        std::fs::write(
+        kino_platform::shell::write_script(
             &helper,
-            format!(
+            &format!(
                 r#"#!/bin/sh
 echo '{{"event":"ready"}}'
 while IFS= read -r line; do
@@ -1099,8 +1099,6 @@ done
             ),
         )
         .expect("helper");
-        std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod");
         helper
     }
 

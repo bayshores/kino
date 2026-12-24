@@ -7,8 +7,6 @@
 //! - End-to-end standalone `AgentService` dispatch and live `runtime.json` HTTP routing.
 
 use std::fs;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -92,10 +90,7 @@ fn make_fake_skill_source(root: &Path) -> PathBuf {
 
 #[cfg(unix)]
 fn write_executable(path: &Path, script: &str) {
-    fs::write(path, script).unwrap();
-    let mut perms = fs::metadata(path).unwrap().permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(path, perms).unwrap();
+    kino_platform::shell::write_script(path, script).unwrap();
 }
 
 // ---------------------------------------------------------------------------
