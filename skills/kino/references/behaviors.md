@@ -12,7 +12,7 @@ check, look and Lottie (baked to keyframes) see exactly what plays.
   from and to become the first and last value. Not with motionPath, scatter, range, fromCurrent.
   `add_animation {layer, start, duration, keys}` works too; the receipt's `keys` counts them,
   inspect lists them. Change them with `update_animation properties:{keys}`, not from/to.
-- `behavior:{loop:{mode:"cycle"}}` plays the animation again and again from its start until the
+- (A whole film that loops: [loops](loops.md).) `behavior:{loop:{mode:"cycle"}}` plays the animation again and again from its start until the
   scene ends (inside a component: its source scene's end); `"pingpong"` plays it forward then
   backward. A looping layer counts as perpetual, so a constant-speed spin may be `linear`.
   Lottie holds each cycle restart (a jump, not a slide back).

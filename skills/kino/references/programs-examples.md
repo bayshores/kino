@@ -1,6 +1,7 @@
 # GPU programs: whole examples
 
 Read [programs](programs.md) first. Take a technique from these, not the look: write what this film is about.
+One program that is a whole film, and starts again without a jump: [loops](loops.md).
 
 Datamosh, the last shot dragged in blocks by this one's motion (`inputs:{"old":"L2"}`):
 
