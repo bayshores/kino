@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::beats::{BarLinesResult, BeatAnalysis, SongSection, bar_index_at, bar_lines, fft};
 
 /// Bump when the sections change.
-pub const SONG_SHAPE_VERSION: u32 = 8;
+pub const SONG_SHAPE_VERSION: u32 = 9;
 const BANDS: usize = 24;
 const REST_DB: f64 = 15.0;
 const REST_SECONDS: [f64; 2] = [0.1, 4.0];
