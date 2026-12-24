@@ -447,6 +447,7 @@ impl MediaLibrary {
     }
 
     /// List all readable `<id>.json` records in `media_root`, skipping corrupted entries gracefully.
+    /// They come sorted by id: a folder is listed in another order on each disk and system.
     pub fn read_all_records(&self) -> StoreResult<Vec<MediaRecord>> {
         let entries = match fs::read_dir(&self.media_root) {
             Ok(rd) => rd,
@@ -469,6 +470,7 @@ impl MediaLibrary {
                 records.push(rec);
             }
         }
+        records.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(records)
     }
 

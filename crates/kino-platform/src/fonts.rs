@@ -1,10 +1,12 @@
 //! Bundled `.ttf`/`.otf` dashboard font loader registering `Plus Jakarta Sans`, `DM Mono`,
 //! `JetBrains Mono`, and `Inter` into `gpui::TextSystem`.
 
+#[cfg(target_os = "macos")]
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "macos")]
 use gpui::{App, SharedString};
 
 use crate::PlatformError;
@@ -15,6 +17,7 @@ pub const FONT_FAMILY_DM_MONO: &str = "DM Mono";
 pub const FONT_FAMILY_JETBRAINS_MONO: &str = "JetBrains Mono";
 pub const FONT_FAMILY_INTER: &str = "Inter";
 
+#[cfg(target_os = "macos")]
 /// Resolved GPUI font family names for the dashboard after registration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DashboardFonts {
@@ -24,6 +27,7 @@ pub struct DashboardFonts {
     pub ui_sans: SharedString,
 }
 
+#[cfg(target_os = "macos")]
 impl Default for DashboardFonts {
     fn default() -> Self {
         Self {
@@ -35,6 +39,7 @@ impl Default for DashboardFonts {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// Summary returned after registering dashboard fonts into `gpui::TextSystem`.
 #[derive(Clone, Debug)]
 pub struct LoadedFontsReport {
@@ -143,6 +148,7 @@ pub fn collect_bundled_font_files(
     (loaded, skipped)
 }
 
+#[cfg(target_os = "macos")]
 fn resolve_family(all_names: &[String], needle: &str, fallback: &'static str) -> SharedString {
     all_names
         .iter()
@@ -158,6 +164,7 @@ fn resolve_family(all_names: &[String], needle: &str, fallback: &'static str) ->
         .unwrap_or_else(|| SharedString::from(fallback))
 }
 
+#[cfg(target_os = "macos")]
 /// Registers raw TrueType/OpenType font bytes into `gpui::TextSystem` and resolves the four
 /// dashboard font family names.
 pub fn register_font_bytes(
@@ -199,6 +206,7 @@ pub fn register_font_bytes(
     })
 }
 
+#[cfg(target_os = "macos")]
 /// Loads all bundled `.ttf`/`.otf` dashboard fonts found in `font_dirs` and registers them into
 /// `gpui::TextSystem`.
 pub fn register_bundled_fonts(
@@ -249,6 +257,7 @@ mod tests {
         assert!(loaded.iter().all(|(_, bytes)| is_valid_sfnt_font(bytes)));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn resolves_dashboard_font_families_with_fallbacks() {
         let available = vec![

@@ -115,6 +115,8 @@ pub(crate) async fn site_to_film(
     }
     let (svc, caller, input) = (&call.svc, &call.caller, &call.input);
     let url = read_address(options["url"].as_str().unwrap_or_default())?;
+    // Before the person is asked: where nothing can film, there is nothing to allow.
+    let browser = BrowserHelper::new(helper_binary(svc, HelperKind::Browser)?);
     let place = site_at(svc, &url).await?;
     let question = place.asks(svc, &call.project, clips, open);
     let after =
@@ -124,7 +126,7 @@ pub(crate) async fn site_to_film(
         return Ok(Err(answer));
     }
     Ok(Ok(Subject {
-        browser: BrowserHelper::new(helper_binary(svc, HelperKind::Browser)?),
+        browser,
         place,
         films: Films::Site {
             origin: url.origin().ascii_serialization(),
