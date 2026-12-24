@@ -95,5 +95,5 @@ Build footage-led videos cleanly on the first pass with zero gate-retry loops. E
 - [blur](references/blur.md), [light](references/light.md), [particles](references/particles.md), [drawing](references/drawing.md); [scripts](references/script-layers.md): [3D](references/script-3d.md), [Rive](references/rive.md).
 - [check-and-look](references/check-and-look.md): findings and review; [motion](references/motion.md); [taste](references/taste.md); [lettering](references/lettering.md).
 - [direction](references/direction.md): brief; [storyboard](references/storyboard.md); [stops](references/stops.md); [controls](references/controls.md); [dashboard](references/dashboard.md).
-- [ideas](references/ideas.md), [spine](references/spine.md), [techniques](references/techniques.md), [needs](references/needs.md), [viewer](references/viewer.md), [critique](references/critique.md).
+- [ideas](references/ideas.md), [spine](references/spine.md), [techniques](references/techniques.md), [needs](references/needs.md), [viewer](references/viewer.md), [critique](references/critique.md); [blind-row](references/blind-row.md): six who do not know pick your picture out of real ones.
 - [render](references/render.md): export; found [songs](references/soundtrack.md), [footage](references/footage.md), [clips](references/clips.md); [workspace](references/workspace.md).
