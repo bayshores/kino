@@ -183,19 +183,19 @@ fn bgra_of(picture: &[u8], width: usize, height: usize) -> Vec<u8> {
 mod tests {
     use super::macos::{PIXEL_START, REGION_BYTES, SLOT_BYTES};
     use super::{LivePicture, LivePictureReader, bgra_of};
-    use crate::script_host::TestRegion;
+    use crate::shared_region::SharedRegion;
     use serde_json::json;
     use std::sync::atomic::{Ordering, fence};
 
     /// Writes one number of the layout, as the helper does.
-    fn put(region: &TestRegion, offset: usize, value: u64) {
+    fn put(region: &SharedRegion, offset: usize, value: u64) {
         assert!(offset + 8 <= PIXEL_START);
         // SAFETY: inside the region's first page, aligned to 8.
         unsafe { (region.ptr.add(offset) as *mut u64).write_volatile(value) }
     }
 
     /// Writes picture `number` with every byte `value`; `complete` false stops halfway.
-    fn publish(region: &TestRegion, number: u64, size: (u64, u64), value: u8, complete: bool) {
+    fn publish(region: &SharedRegion, number: u64, size: (u64, u64), value: u8, complete: bool) {
         let slot = (number % 2) as usize;
         let header = 64 * (slot + 1);
         put(region, header, number * 2 - 1);
@@ -214,7 +214,7 @@ mod tests {
         put(region, 0, number);
     }
 
-    fn open(region: &TestRegion) -> LivePictureReader {
+    fn open(region: &SharedRegion) -> LivePictureReader {
         LivePictureReader::open(&json!({ "shm": region.name, "bytes": REGION_BYTES }))
             .expect("open")
     }
@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn hands_over_whole_pictures_once() {
-        let region = TestRegion::create("live", REGION_BYTES);
+        let region = SharedRegion::create("/kino_test_live", REGION_BYTES).unwrap();
         let mut reader = open(&region);
         assert!(reader.newest().is_none(), "nothing published yet");
 
@@ -273,7 +273,7 @@ mod tests {
 
     #[test]
     fn a_picture_overwritten_during_the_copy_is_thrown_away() {
-        let region = TestRegion::create("torn", REGION_BYTES);
+        let region = SharedRegion::create("/kino_test_torn", REGION_BYTES).unwrap();
         let mut reader = open(&region);
         let mut whole = 0;
         std::thread::scope(|scope| {
@@ -311,7 +311,7 @@ mod tests {
 
     #[test]
     fn keeps_to_its_size_limits() {
-        let region = TestRegion::create("limit", REGION_BYTES);
+        let region = SharedRegion::create("/kino_test_limit", REGION_BYTES).unwrap();
         let mut reader = open(&region);
         for (number, size) in [(1, (962, 600)), (2, (0, 600)), (3, (959, 600))] {
             publish(&region, number, size, 1, true);
@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn opening_takes_the_name_away() {
-        let region = TestRegion::create("unlink", REGION_BYTES);
+        let region = SharedRegion::create("/kino_test_unlink", REGION_BYTES).unwrap();
         let mut reader = open(&region);
         let again = json!({ "shm": region.name, "bytes": REGION_BYTES });
         assert!(LivePictureReader::open(&again).is_err(), "no name is left");

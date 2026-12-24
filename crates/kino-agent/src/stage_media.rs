@@ -243,6 +243,10 @@ struct Listening {
     scenes: HashMap<String, Arc<SceneMusic>>,
 }
 
+/// The longest side of the picture that a script layer's image or video input gets.
+const INPUT_EDGE: u32 = 1920;
+/// Asks `picture` for a file's own size, within `INPUT_EDGE`.
+const OWN_SIZE: (u32, u32) = (u32::MAX, u32::MAX);
 /// Line art side files one stage keeps open.
 const LINE_FILES: usize = 8;
 /// 3D models one stage keeps, about 12 MB each.
@@ -536,6 +540,31 @@ impl StageMedia {
         Ok((stamp, path, media.frame))
     }
 
+    /// What a script layer's image or video input shows at the file's second `time`, whole and in
+    /// its own shape.
+    pub(crate) fn input_picture(
+        &self,
+        owner: &str,
+        src: &str,
+        is_video: bool,
+        time: f64,
+    ) -> Result<ExternalRgbaFrame, String> {
+        if !is_video {
+            // A script's ImageData holds colors that are not multiplied by their alpha.
+            let mut still = self.picture(src, time, OWN_SIZE)?;
+            if let Cow::Owned(rgba) = unpremultiply_if_needed(&still) {
+                still.rgba = Arc::new(rgba);
+            }
+            still.premultiplied = false;
+            return Ok(still);
+        }
+        let (file, path, _) = self.file(src)?;
+        let facts = self.clip_facts(&mut self.opened(), &file, &path);
+        let facts = facts.map_err(|e| format!("{src} could not be read: {e}"))?;
+        let size = fit::contain_size(facts.size, INPUT_EDGE, INPUT_EDGE);
+        self.clip_frame(owner, src, time, size)
+    }
+
     fn picture(&self, src: &str, time: f64, size: (u32, u32)) -> Result<ExternalRgbaFrame, String> {
         let (file, path, fixed_frame) = self.file(src)?;
         let unreadable = |e: &dyn std::fmt::Display| format!("{src} could not be read: {e}");
@@ -562,6 +591,8 @@ impl StageMedia {
         }
         let mut fitted = if file.id.ends_with(".svg") {
             let markup = std::fs::read_to_string(&path).map_err(|e| unreadable(&e))?;
+            let own = fit::svg_size(&markup).map_err(|e| unreadable(&e))?;
+            let size = own_size(own, size);
             fit::svg_cover(&markup, size.0, size.1).map_err(|e| unreadable(&e))?
         } else {
             let whole = if is_gif {
@@ -582,6 +613,7 @@ impl StageMedia {
                 opened.pictures.put(key((0, 0)), &whole);
                 whole
             };
+            let size = own_size((whole.width, whole.height), size);
             fit::cover(&whole, size.0, size.1).ok_or_else(|| unreadable(&"its size is wrong"))?
         };
         fitted.content_hash = hash_of(&(&file, size, frame));
@@ -1128,7 +1160,7 @@ impl ExternalLayerSource for StageMedia {
         }
         let layer = self.opened().scripts.get(ask.layer_id).cloned();
         let layer = layer.unwrap_or_default();
-        crate::script_frames::draw(&layer, ask)
+        crate::script_frames::draw(&layer, ask, self)
             .map_err(|reason| {
                 let name = self.opened().names.get(ask.layer_id).cloned();
                 let name = name.unwrap_or_else(|| ask.layer_id.to_string());
@@ -1321,6 +1353,14 @@ fn read_size(source: (u32, u32), size: (u32, u32)) -> (u32, u32) {
         .map(|half| SMALL_LONG_EDGE >> half)
         .find(|&edge| need.0.max(need.1) <= edge);
     step.map_or(need, |edge| fit::contain_size(source, edge, edge))
+}
+
+/// `asked`, or the picture's `own` size within `INPUT_EDGE` when that was asked for.
+fn own_size(own: (u32, u32), asked: (u32, u32)) -> (u32, u32) {
+    match asked == OWN_SIZE {
+        true => fit::contain_size(own, INPUT_EDGE, INPUT_EDGE),
+        false => asked,
+    }
 }
 
 fn ring_frames(size: (u32, u32)) -> usize {
