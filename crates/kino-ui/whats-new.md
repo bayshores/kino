@@ -58,6 +58,7 @@ A note you send while the team works reaches every agent right away.
 - Typewriter and wave text presets move again.
 - Effect settings that did nothing now work.
 - Cancel stops only this video's export.
+- Very large pictures keep their shape in exports.
 - A refused export says why.
 - Messages you send while it works are never lost.
 - Notes you write reach your agent right away.

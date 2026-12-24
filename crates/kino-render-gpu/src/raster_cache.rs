@@ -567,12 +567,13 @@ fn fetch_external_frame(
     time: f64,
 ) -> Option<ExternalRgbaFrame> {
     let ext = external?;
-    let w = (node.transform.width.max(1.0) * f64::from(raster_scale))
-        .round()
-        .clamp(1.0, MAX_LAYER_TEXTURE_DIM as f64) as u32;
-    let h = (node.transform.height.max(1.0) * f64::from(raster_scale))
-        .round()
-        .clamp(1.0, MAX_LAYER_TEXTURE_DIM as f64) as u32;
+    let (width, height) = (
+        node.transform.width.max(1.0),
+        node.transform.height.max(1.0),
+    );
+    // One scale for both sides: a picture is cut to the shape it is asked for.
+    let scale = f64::from(raster_scale).min(f64::from(MAX_LAYER_TEXTURE_DIM) / width.max(height));
+    let [w, h] = [width, height].map(|side| (side * scale).round().max(1.0) as u32);
     match &node.kind {
         RenderNodeKind::Video { .. } => {
             let media = node.media.as_ref()?;
@@ -586,9 +587,9 @@ fn fetch_external_frame(
             layer_id: &node.id,
             script,
             time,
-            width: node.transform.width.max(1.0),
-            height: node.transform.height.max(1.0),
-            pixel_ratio: f64::from(w) / node.transform.width.max(1.0),
+            width,
+            height,
+            pixel_ratio: f64::from(w) / width,
             values,
         }),
         _ => None,
