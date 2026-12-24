@@ -13,8 +13,9 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
+use kino_audio_plan::common::{TAIL_FADE, anim_touches_volume};
 use kino_ops::{OperationContext, UploadedMediaRecord, apply_operations};
-use kino_schema::{Document, Layer, LayerType, Scene};
+use kino_schema::{Animation, Document, Layer, LayerType, Scene};
 use kino_store::{MediaRecord, parse_media_source};
 use kino_text::FontRegistry;
 use serde_json::{Map, Value, json};
@@ -232,6 +233,16 @@ pub(crate) async fn apply(
         .flat_map(|s| s.layers.iter_mut())
         .find(|l| l.src.contains(&record.id) && l.name == name);
     if let Some(layer) = layer {
+        let others = |a: &&Animation| anim_touches_volume(a) && a.name() != TAIL_FADE;
+        let moves: Vec<String> = (layer.animations.iter().filter(others))
+            .map(|a| format!("\"{}\" at {} s", a.name(), round(a.start())))
+            .collect();
+        if !moves.is_empty() {
+            notes.push(format!(
+                "keeps the volume moves of the sound before it: {} (delete_animation takes one away)",
+                moves.join(", ")
+            ));
+        }
         layer.extra.insert(KEPT.into(), kept);
     }
     Ok(Reached {
@@ -1379,6 +1390,13 @@ mod tests {
         assert_eq!((layers.len(), &layers[0].id), (1, &first.id));
         assert_eq!(layers[0].media_start, 0.5);
         assert_ne!(layers[0].src, first.src);
+        // A volume move written for the sound before it stays, and the answer says so.
+        let dip = json!({ "name": "Peak down", "kind": "custom", "start": 0.6, "duration": 0.1,
+            "from": { "volume": 1 }, "to": { "volume": 0.5 } });
+        edit(json!({ "op": "add_animation", "layer": "ping", "animation": dip })).await;
+        let (said, _) =
+            edit(json!({ "op": "make_sound", "name": "ping", "params": { "high": 660 } })).await;
+        assert!(said.contains("\"Peak down\" at 0.6 s"), "{said}");
 
         // Rows written in the call are kept as a list; new rows make the sound again.
         let clicks = "function sample(t) { return bites.reduce((s, [at]) => s + hit(AT + t, at, 0.001, 0.05), 0) * 0.5; }";

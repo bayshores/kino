@@ -23,6 +23,8 @@ pub const CHURN_TURNS: usize = 3;
 pub const CHURN_SECONDS: f64 = 10.0;
 pub const DUCK_SECONDS: f64 = 0.5;
 pub const BED_SECONDS: f64 = 3.0;
+/// The fade every new bed gets at its end.
+pub const TAIL_FADE: &str = "Auto tail fade";
 pub const CHURN_DB: f64 = 1.5;
 pub const CHURN_SILENT: f64 = 0.02;
 pub const CHURN_STEP: f64 = 0.05;
