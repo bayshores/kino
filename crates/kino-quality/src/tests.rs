@@ -5967,6 +5967,7 @@ fn sound_craft_rules_are_found_waived_and_fixed_like_the_others() {
         sections: Vec::new(),
         voice: vec![[5.0, 12.0]],
         vocals_measured: true,
+        chord: None,
         chroma: Some(key.to_vec()),
     };
     let (mut doc, mut scene) = make_doc_and_scene(20.0);

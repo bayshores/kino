@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use kino_anim::{has_media_play, retime_behavior};
 use kino_audio_plan::music::{SongEventGrid, snap_text, song_event_grid};
-use kino_audio_plan::song_shape::SONG_SHAPE_VERSION;
+use kino_audio_plan::song_shape::{BARS_SINCE, SONG_SHAPE_VERSION};
 use kino_audio_plan::{
     AudioPlanError, footage_cue_time, move_beat_cues, move_cuts_to_events, shift_scene,
 };
@@ -480,7 +480,10 @@ pub(crate) fn saved_song_shape(path: &Path) -> Option<Value> {
     let version = |shape: &Value| shape["version"].as_u64().unwrap_or(0);
     let mut shape = sidecar(path, ".song")
         .filter(|shape| (5..=current).contains(&version(shape)) && shape["sections"].is_array());
-    if let Some(old) = shape.as_mut().filter(|shape| version(shape) < current) {
+    if let Some(old) = shape
+        .as_mut()
+        .filter(|shape| version(shape) < u64::from(BARS_SINCE))
+    {
         let sections = old["sections"].as_array_mut().into_iter().flatten();
         for item in sections.filter_map(Value::as_object_mut) {
             item.remove("bar");

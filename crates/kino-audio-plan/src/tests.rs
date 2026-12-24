@@ -2576,6 +2576,7 @@ fn a_made_sound_is_music_only_when_something_says_so() {
         sections: Vec::new(),
         voice: Vec::new(),
         vocals_measured: true,
+        chord: None,
         chroma: None,
     };
     let maps = HashMap::from([layer.src.clone(), song.src.clone()].map(|src| (src, map.clone())));

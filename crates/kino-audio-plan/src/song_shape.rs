@@ -7,10 +7,16 @@
 
 use serde_json::{Value, json};
 
-use crate::beats::{BarLinesResult, BeatAnalysis, SongSection, bar_index_at, bar_lines, fft};
+use crate::beats::{
+    BarLinesResult, BeatAnalysis, Onset, SongSection, bar_index_at, bar_lines, fft,
+};
+use crate::phrase_cut::last_chord;
 
 /// Bump when the sections change.
-pub const SONG_SHAPE_VERSION: u32 = 9;
+pub const SONG_SHAPE_VERSION: u32 = 10;
+/// The first version whose bars start on the right beat.
+pub const BARS_SINCE: u32 = 9;
+
 const BANDS: usize = 24;
 const REST_DB: f64 = 15.0;
 const REST_SECONDS: [f64; 2] = [0.1, 4.0];
@@ -922,7 +928,13 @@ fn attack_near(samples: &[f32], sample_rate: f64, time: f64) -> Option<f64> {
 }
 
 /// What each bar of the song holds, on its bar lines (`barsOf`).
-fn bars_of(frames: &Frames, grid: &BarLinesResult, samples: &[f32], sample_rate: f64) -> Value {
+fn bars_of(
+    frames: &Frames,
+    grid: &BarLinesResult,
+    onsets: &[Onset],
+    samples: &[f32],
+    sample_rate: f64,
+) -> Value {
     let lines = &grid.lines;
     let end = frames.count as f64 * frames.hop_seconds + frames.hop_seconds;
     let mut edges = lines.clone();
@@ -975,6 +987,7 @@ fn bars_of(frames: &Frames, grid: &BarLinesResult, samples: &[f32], sample_rate:
     } else {
         "own"
     };
+    let chord = last_chord(onsets, last_sound);
     json!({
         "lines": lines,
         "low": low.iter().map(|v| jround(v - top_low, 1)).collect::<Vec<_>>(),
@@ -986,6 +999,7 @@ fn bars_of(frames: &Frames, grid: &BarLinesResult, samples: &[f32], sample_rate:
             "at": lines[last_bar],
             "end": jround(last_sound.min(edges[last_bar + 1] + grid.bar), 3),
             "ends": ends,
+            "chord": chord.map(|at| jround(at, 3)),
         },
     })
 }
@@ -1134,7 +1148,8 @@ pub fn song_shape(samples: &[f32], sample_rate: f64, beats: Option<&BeatAnalysis
     let seams = seams_of(&frames, samples, sample_rate, &sections, &low);
     let bars = grid
         .as_ref()
-        .map(|g| bars_of(&frames, g, samples, sample_rate));
+        .zip(beats)
+        .map(|(g, beats)| bars_of(&frames, g, &beats.onsets, samples, sample_rate));
     let lines = grid.as_ref().map(|g| g.lines.as_slice());
     result.insert(
         "sections".into(),
@@ -1218,7 +1233,7 @@ mod tests {
         assert_eq!(shape["marks"], json!([15, 30]));
         assert_eq!(
             shape["bars"]["last"],
-            json!({ "at": 38.0, "bar": 19, "end": 39.985, "ends": "own" })
+            json!({ "at": 38.0, "bar": 19, "end": 39.985, "ends": "own", "chord": null })
         );
         let drop = shape["sections"]
             .as_array()

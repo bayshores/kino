@@ -25,6 +25,8 @@ use crate::common::{
     set_fit_music_head, shown_with_groups, split_media_layer_in_place, with_cues,
 };
 use crate::mix::{BarLineMark, FIT_NAME_IN, FIT_NAME_OUT, kept_lines_of};
+use crate::phrase_cut::{PhraseCut, RING_LEAST, follow, plan_phrases, straighten};
+pub use crate::song_data::{SongBars, SongLastBar, SongSeam, SongShape};
 
 // ---------------------------------------------------------------- Fit-music constants
 
@@ -72,6 +74,9 @@ const FADE_OK: f64 = 0.003;
 const VOCAL_SHARE: f64 = 0.5;
 const SOME_VOCAL_SHARE: f64 = 0.15;
 const MAX_MAP_LINES: usize = 15;
+
+/// Where a piece enters that is the song's last chord.
+const LAST_CHORD: &str = "the last chord";
 
 const NOTES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
@@ -131,75 +136,14 @@ const EFFECT_GIVES: f64 = 0.5;
 
 // ---------------------------------------------------------------- Data structures
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SongLastBar {
-    #[serde(default)]
-    pub bar: Option<usize>,
-    #[serde(default)]
-    pub end: Option<f64>,
-    #[serde(default)]
-    pub ends: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SongBars {
-    #[serde(default)]
-    pub lines: Vec<f64>,
-    #[serde(default)]
-    pub out: Vec<usize>,
-    #[serde(default)]
-    pub hits: Vec<Option<f64>>,
-    #[serde(default)]
-    pub all: Vec<f64>,
-    #[serde(default)]
-    pub last: Option<SongLastBar>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SongSeam {
-    pub at: f64,
-    pub kind: String,
-    #[serde(default)]
-    pub weight: Option<f64>,
-}
-
-/// Song shape data produced by song-shape analysis (`.song`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SongShape {
-    #[serde(default)]
-    pub sections: Vec<SongSection>,
-    #[serde(default)]
-    pub seams: Vec<SongSeam>,
-    #[serde(default)]
-    pub seconds: Option<f64>,
-    #[serde(default = "default_true")]
-    pub whole: bool,
-    #[serde(default)]
-    pub bars: Option<SongBars>,
-    #[serde(default)]
-    pub voice: Vec<[f64; 2]>,
-    #[serde(default)]
-    pub vocals: Option<String>,
-    #[serde(default)]
-    pub chroma: Option<Vec<[f64; 12]>>,
-    #[serde(default)]
-    pub marks: Vec<f64>,
-}
-
-fn default_true() -> bool {
-    true
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FitMusicPlanKind {
     Stretch,
     Stop,
     Recut,
+    /// Whole phrases to the song's own last chord; the picture follows the song (`phrase_cut`).
+    Phrases,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -289,6 +233,9 @@ pub struct FitMusicPlan {
     pub facts: Option<StopFacts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close: Option<SongEndingPlan>,
+    /// How the picture follows the song (plan "phrases").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PhraseCut>,
 }
 
 /// Input to `plan_fit_music`.
@@ -360,19 +307,19 @@ pub struct FitMusicReceipt {
 
 // ---------------------------------------------------------------- Fit-music implementation
 
-fn fit_fail(msg: impl AsRef<str>) -> AudioPlanError {
+pub(crate) fn fit_fail(msg: impl AsRef<str>) -> AudioPlanError {
     AudioPlanError::Plan(format!("fit_music: {}", msg.as_ref()))
 }
 
 #[derive(Debug, Clone)]
-struct SectionPart {
-    kind: String,
-    at: f64,
-    heard: f64,
-    weight: Option<f64>,
+pub(crate) struct SectionPart {
+    pub(crate) kind: String,
+    pub(crate) at: f64,
+    pub(crate) heard: f64,
+    pub(crate) weight: Option<f64>,
 }
 
-fn place_sections(
+pub(crate) fn place_sections(
     parts: &[SectionPart],
     seams: &[SongSeam],
     pieces: &[FitMusicPiece],
@@ -836,6 +783,7 @@ fn grid_bars(seconds: f64, whole: bool, bar: f64, downbeat: f64) -> SongBars {
             bar: Some(last_bar),
             end: Some(seconds),
             ends: Some(if whole { "own" } else { "fade" }.to_string()),
+            chord: None,
         }),
     }
 }
@@ -851,6 +799,7 @@ pub fn plan_fit_music(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPl
         FitMusicPlanKind::Stretch => plan_stretch(input),
         FitMusicPlanKind::Stop => plan_stop(input),
         FitMusicPlanKind::Recut => plan_recut(input),
+        FitMusicPlanKind::Phrases => Err(fit_fail("plan \"phrases\" needs the whole scene.")),
     }
 }
 
@@ -1158,6 +1107,7 @@ fn plan_stretch(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanErro
         notes,
         facts: None,
         close,
+        picture: None,
     })
 }
 
@@ -1511,6 +1461,7 @@ fn plan_stop(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError> 
             ending: end_at,
         }),
         close: None,
+        picture: None,
     })
 }
 
@@ -2184,6 +2135,7 @@ fn plan_recut(input: &FitMusicPlanInput) -> Result<FitMusicPlan, AudioPlanError>
         notes,
         facts: None,
         close: None,
+        picture: None,
     })
 }
 
@@ -2270,6 +2222,22 @@ fn trim_scene_end(document: &mut Document, scene_idx: usize, song_ids: &HashSet<
     }
 }
 
+/// The `song-<kind>-<n>` cues that mark a fitted song's sections.
+fn section_cues_of(sections: &[PlacedSection]) -> Vec<Cue> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    sections
+        .iter()
+        .map(|part| {
+            let n = counts.entry(part.kind.clone()).or_insert(0);
+            *n += 1;
+            let mut c = make_cue(format!("song-{}-{n}", part.kind), part.at, CueKind::Marker);
+            c.fitted = Some(true);
+            c.weight = part.weight.filter(|v| v.is_finite());
+            c
+        })
+        .collect()
+}
+
 /// Apply `fit_music` to `document` in place.
 pub fn apply_fit_music(
     document: &mut Document,
@@ -2280,6 +2248,8 @@ pub fn apply_fit_music(
         .iter()
         .position(|s| s.id == op.scene_id)
         .ok_or_else(|| fit_fail(format!("scene {} was not found.", op.scene_id)))?;
+    let straight = straighten(document, scene_idx, op);
+    let op = straight.as_ref().unwrap_or(op);
     let scene_duration = document.scenes[scene_idx].duration;
     let layer = document.scenes[scene_idx]
         .layers
@@ -2386,7 +2356,20 @@ pub fn apply_fit_music(
         floor: floor_time,
         fps,
     };
-    let plan = plan_fit_music(&plan_input)?;
+    let phrases = plan_phrases(op, &plan_input, &document.scenes[scene_idx], &old_ids);
+    let mut other_plans_list: Vec<String> = Vec::new();
+    let plan = match (which, phrases) {
+        (FitMusicPlanKind::Phrases, plan) => plan?,
+        (_, phrases) => {
+            if let Some(cut) = phrases.ok().and_then(|plan| plan.picture) {
+                other_plans_list.push(cut.offer());
+            }
+            plan_fit_music(&plan_input)?
+        }
+    };
+    if let Some(cut) = &plan.picture {
+        follow(document, scene_idx, &old_ids, cut);
+    }
     if plan.close.as_ref().is_some_and(|c| c.taken) {
         trim_scene_end(
             document,
@@ -2439,6 +2422,9 @@ pub fn apply_fit_music(
             copy.media_offset = piece.from;
             copy.media_duration = round3(piece.to - piece.from);
             copy.playback_windows.clear();
+            let gain = (plan.picture.as_ref()).map_or(1.0, |cut| cut.gain(number));
+            let volume = volume * gain;
+            copy.volume = volume;
             let stop = round3(piece.at + copy.media_duration);
             let mut anims: Vec<Animation> = copy
                 .animations
@@ -2497,19 +2483,7 @@ pub fn apply_fit_music(
         document.scenes[scene_idx].layers.insert(at + i, layer_item);
     }
 
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    let cues: Vec<Cue> = plan
-        .sections
-        .iter()
-        .map(|part| {
-            let n = counts.entry(part.kind.clone()).or_insert(0);
-            *n += 1;
-            let mut c = make_cue(format!("song-{}-{n}", part.kind), part.at, CueKind::Marker);
-            c.fitted = Some(true);
-            c.weight = part.weight.filter(|v| v.is_finite());
-            c
-        })
-        .collect();
+    let cues = section_cues_of(&plan.sections);
     let next_cues = with_cues(
         document.cues.as_deref(),
         cues,
@@ -2566,7 +2540,6 @@ pub fn apply_fit_music(
         })
         .collect();
 
-    let mut other_plans_list = Vec::new();
     for kind in [
         FitMusicPlanKind::Stretch,
         FitMusicPlanKind::Stop,
@@ -2579,6 +2552,7 @@ pub fn apply_fit_music(
         alt_in.plan = kind;
         if let Ok(alt) = plan_fit_music(&alt_in) {
             let text = match kind {
+                FitMusicPlanKind::Phrases => continue,
                 FitMusicPlanKind::Recut => {
                     "recut: the song re-arranged, its drops on turn and payoff".to_string()
                 }
@@ -2807,6 +2781,8 @@ pub struct MusicMap {
     pub voice: Vec<[f64; 2]>,
     pub vocals_measured: bool,
     pub chroma: Option<Vec<[f64; 12]>>,
+    /// When the last chord is struck, for a song that lets it ring out alone.
+    pub chord: Option<f64>,
     pub sections: Vec<MusicMapSection>,
 }
 
@@ -3182,6 +3158,7 @@ pub fn build_music_map(shape: &SongShape, name: &str) -> Option<MusicMap> {
         voice: shape.voice.clone(),
         vocals_measured,
         chroma: shape.chroma.clone(),
+        chord: bars.last.as_ref().and_then(|last| last.chord),
         sections,
     })
 }
@@ -3327,10 +3304,17 @@ pub fn side_facts(map: &MusicMap, t: f64, is_left: bool) -> JoinSideFacts {
             .voice
             .iter()
             .any(|&[from, to]| t > from + 0.3 && t < to - 0.3);
-    let edge = if starts_bar {
-        edge_of(map.phrase, bar)
+    // The last chord is a place to enter on its own, wherever the phrases stand.
+    let ends = !is_left && (map.chord).is_some_and(|chord| (t - chord).abs() <= ON_BAR);
+    let edge = match (ends, starts_bar) {
+        (true, _) => GROUP_BARS as u8,
+        (_, true) => edge_of(map.phrase, bar),
+        _ => 0,
+    };
+    let on = if ends {
+        Some(LAST_CHORD.to_string())
     } else {
-        0
+        on
     };
     let energy = if !map.energy.is_empty() {
         Some(map.energy[here.min(map.energy.len() - 1)])
@@ -3494,11 +3478,15 @@ pub fn song_joins(scene: &Scene, maps: &HashMap<String, MusicMap>) -> Vec<SongJo
         if left.sung {
             flags.push("left cuts through a sung line".to_string());
         }
+        // A song may come to rest on its last chord, and one chord has no key of its own.
+        let ends = right.on.as_deref() == Some(LAST_CHORD);
         let step = match (left.energy, right.energy) {
-            (Some(le), Some(re)) => Some(re as i32 - le as i32),
+            (Some(le), Some(re)) if !ends => Some(re as i32 - le as i32),
             _ => None,
         };
-        let keys = key_distance(left.key.as_ref(), right.key.as_ref());
+        let keys = (!ends)
+            .then(|| key_distance(left.key.as_ref(), right.key.as_ref()))
+            .flatten();
         let similarity = match (&left.chroma, &right.chroma) {
             (Some(lc), Some(rc)) => cosine_12(lc, rc).map(round2),
             _ => None,
@@ -3625,7 +3613,8 @@ pub fn song_joins(scene: &Scene, maps: &HashMap<String, MusicMap>) -> Vec<SongJo
     if let Some(last) = pieces.last() {
         let map = &maps[&last.layer.src];
         let ends = map.sections.last().map(|s| s.to).unwrap_or(map.seconds);
-        if last.to < ends - 0.5_f64.max(map.bar / 2.0) && last.to > 0.0 {
+        let rings = (map.chord).is_some_and(|chord| last.to >= chord + RING_LEAST);
+        if !rings && last.to < ends - 0.5_f64.max(map.bar / 2.0) && last.to > 0.0 {
             let left = side_facts(map, last.to, true);
             let mut flags = if left.edge > 0 {
                 Vec::new()

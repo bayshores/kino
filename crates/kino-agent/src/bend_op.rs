@@ -183,6 +183,7 @@ fn bent(doc: &Document, op: &Value, moves: &[Value], times: &[f64]) -> Result<Re
         knots,
         only: ids(op, "only"),
         keep: ids(op, "keep").unwrap_or_default(),
+        fitted: None,
     });
     let notes = told(scene, &words);
     Ok(Reached { document, notes })

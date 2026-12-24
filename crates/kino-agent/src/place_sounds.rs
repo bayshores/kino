@@ -1761,6 +1761,7 @@ pub(crate) mod tests {
             key: None,
             voice: Vec::new(),
             vocals_measured: false,
+            chord: None,
             phrase: kino_audio_plan::music::PhraseGrid { four: 0, eight: 0 },
             sections: Vec::new(),
             chroma: None,
