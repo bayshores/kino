@@ -51,10 +51,11 @@ pub use dna::{
     transition_distribution,
 };
 pub use document::{
-    Brand, BrandColors, BrandFont, BrandLogo, BulkVariant, CheckWaiver, ClipLink, ColorSpace,
-    ComponentPlayback, Cue, CueBand, CueKind, Document, MotionFeel, Rhythm, Scene, SceneAssertion,
-    SceneBend, SceneFinish, SceneMove, SceneRest, SceneTemplate, SceneTrack, SceneVariant,
-    SourceEntry, TemplateField, VideoType, create_document, create_scene, create_scene_with_id,
+    Brand, BrandColors, BrandFont, BrandLogo, BulkVariant, CameraRoom, CameraRow, CheckWaiver,
+    ClipLink, ColorSpace, ComponentPlayback, Cue, CueBand, CueKind, Document, MotionFeel, Rhythm,
+    Scene, SceneAssertion, SceneBend, SceneFinish, SceneMove, SceneRest, SceneTemplate, SceneTrack,
+    SceneVariant, SourceEntry, TemplateField, VideoType, create_document, create_scene,
+    create_scene_with_id,
 };
 pub use fps::{FPS_HELP, FrameRate, NTSC_DEN, NTSC_NUMERATORS, NTSC_TOLERANCE};
 pub use layer::{

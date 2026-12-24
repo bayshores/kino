@@ -326,6 +326,9 @@ pub struct LayerPin {
     /// The flat surface the layer lies on, one row a sample of `path` (`kino_geom::Surface`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface: Option<Vec<[f64; 8]>>,
+    /// For a script layer at a spot of a filmed place: the camera, counted from that spot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<Vec<[f64; 12]>>,
     /// The size on the surface that the layer is stretched to fill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill: Option<[f64; 2]>,

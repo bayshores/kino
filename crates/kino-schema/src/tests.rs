@@ -1669,3 +1669,23 @@ fn a_program_reads_eight_other_layers_and_no_more() {
     let refused = with(9).unwrap_err().to_string();
     assert!(refused.contains("at most 8 other layers"), "{refused}");
 }
+
+#[test]
+fn a_solved_camera_has_one_row_for_each_sample() {
+    let with = |rows: usize| {
+        let sample = |t: usize| json!([t, 9.0, 9.0, 9.0, 9.0, 1.0]);
+        parse_document_value(json!({
+            "version": 6, "id": "d", "name": "d",
+            "scenes": [{
+                "id": "main", "name": "main", "width": 640, "height": 360, "duration": 2,
+                "background": "#000000", "layers": [],
+                "tracks": [{"name": "street", "layerId": "v", "src": "/api/media/v.mp4", "at": 0.0,
+                    "samples": [sample(0), sample(1)],
+                    "camera": {"rows": vec![[1.0; 12]; rows], "up": [0.0, -1.0, 0.0], "points": []}}]
+            }]
+        }))
+    };
+    with(2).expect("a row for each sample");
+    let refused = with(1).unwrap_err().to_string();
+    assert!(refused.contains("one row of twelve numbers"), "{refused}");
+}

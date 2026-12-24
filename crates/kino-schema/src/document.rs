@@ -203,8 +203,26 @@ pub struct SceneTrack {
     /// The surface's own width and height, when its four corners were given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<[f64; 2]>,
+    /// For the camera of a clip: how it saw the filmed place, one row a sample.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<CameraRoom>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// Takes a place of a filmed world to scene pixels: three rows of four numbers, the last row gives
+/// how far away it is.
+pub type CameraRow = [f64; 12];
+
+/// A filmed place, as `track {camera:true}` found it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraRoom {
+    pub rows: Vec<CameraRow>,
+    /// The way up in that world.
+    pub up: [f64; 3],
+    /// Places of things that were followed.
+    pub points: Vec<[f64; 3]>,
 }
 
 /// Frame finish overlay settings on a scene.

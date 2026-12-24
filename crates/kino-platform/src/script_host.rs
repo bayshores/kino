@@ -103,6 +103,8 @@ pub struct DrawFrameRequest {
     pub duration: f64,
     /// `time` over `duration`, 0 to 1 (1 for a stretch of no length).
     pub progress: f64,
+    /// The camera of a layer that stands in a filmed place: 16 numbers, column by column.
+    pub camera: Option<Value>,
     pub fps: f64,
     pub width: u32,
     pub height: u32,
@@ -116,6 +118,7 @@ impl DrawFrameRequest {
         Self {
             time,
             duration,
+            camera: None,
             progress: if duration > 0.0 {
                 (time / duration).clamp(0.0, 1.0)
             } else {
@@ -742,7 +745,7 @@ impl ScriptHost for WkWebViewScriptHost {
             let draw_ms = request.draw_ms.unwrap_or(self.config.draw_ms);
             let parent_timeout = draw_ms.saturating_add(self.config.parent_timeout_grace_ms);
 
-            let frame_obj = json!({
+            let mut frame_obj = json!({
                 "time": request.time,
                 "duration": request.duration,
                 "progress": request.progress,
@@ -751,6 +754,9 @@ impl ScriptHost for WkWebViewScriptHost {
                 "height": request.height,
                 "values": Value::Object(request.values),
             });
+            if let Some(camera) = request.camera {
+                frame_obj["camera"] = camera;
+            }
 
             let mut payload = Map::new();
             payload.insert("type".into(), json!("draw"));
