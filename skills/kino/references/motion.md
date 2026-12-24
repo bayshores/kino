@@ -97,11 +97,15 @@ and dark. More than 3 times a second can set off a seizure. The count is the spe
 its gap: stripes of 150 px with gaps of 150 px may go 1000 px a second, not 1100.
 
 - Count it yourself for layers that slide. `check` measures programs, clips, cuts and what blinks, not a move.
-- It helps to go slower, or to bring the two sides closer in brightness: black over gray (#808080), or light gray
-  (#CCCCCC) over near white.
-- Narrow stripes are no way out. Under about 120 px for a part and its gap (at 1080p) they are too fine for
-  the count of `check`, not safe. More than five clear pairs of stripes are a risk of their own when they
-  stand still over more than 40% of the screen, or turn back, shake or blink over more than 25% of it.
+- If your stripes flash, slow them down or pick two colors that are closer in brightness. Black with a dark gray
+  is fine at any speed (#595959 or darker), and so is white with a very light gray (#E8E8E8 or lighter).
+- Two colors only flash if one is clearly brighter than the other. If both of them are very bright, it doesn't
+  count as a flash. (WCAG 2.3.1: relative luminance 0.1 or more apart, the darker one below 0.8.)
+- `check` looks for flashing, but it doesn't catch everything. It can miss thin stripes that rush past (a part and
+  its gap under 90 px at 1080p), or gray stripes on black, in a program too. So even if it finds nothing, count
+  how many stripes go by in one second. More than three is too many.
+- More than five clear pairs of stripes are a risk of their own when they stand still over more than 40% of the
+  screen, or turn back, shake or blink over more than 25% of it.
 - It does not help to blur the move, or to make the gaps narrow: 30 px gaps still flash 6 times a second
   at 1800 px a second.
 
