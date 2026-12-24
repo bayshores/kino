@@ -565,9 +565,7 @@ impl WkWebViewScriptHost {
         {
             // The app bundle's copy, then a build beside the program or a few folders up from
             // it (target/debug, from a test binary deep in target/debug/build).
-            let bundled = dir
-                .parent()
-                .map(|contents| contents.join("Resources/bin/kino-script-host"));
+            let bundled = crate::resources_dir().map(|folder| folder.join("bin/kino-script-host"));
             let built = dir
                 .ancestors()
                 .take(5)
@@ -600,9 +598,7 @@ impl WkWebViewScriptHost {
         {
             return Some(PathBuf::from(env_path));
         }
-        let bundled = std::env::current_exe()
-            .ok()
-            .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/script-libraries")));
+        let bundled = crate::resources_dir().map(|folder| folder.join("script-libraries"));
         let local = workspace_root.map(|root| root.join(".local/script-libraries"));
         let legacy = workspace_root.map(|root| root.join("dist/script-libraries"));
         [bundled, local, legacy]

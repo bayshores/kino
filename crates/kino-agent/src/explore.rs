@@ -45,7 +45,8 @@ const TRIES_MOST: usize = 24;
 const RANGE_TRIES: usize = 6;
 const TIMES_MOST: usize = 3;
 /// Drawing stops here; tries not drawn by then are named. One GPU program can be very slow.
-const DRAW_LIMIT: Duration = Duration::from_secs(20);
+/// Tests get longer: a machine that draws without a graphics card is slow.
+const DRAW_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 180 } else { 20 });
 
 pub(crate) const GRID: (usize, usize) = (24, 14);
 /// The most a cell of the frame may change (0 to 1) for a try to count as doing nothing.

@@ -38,7 +38,8 @@ const SHOWN_MOST: usize = 24;
 /// Spots drawn for each one shown.
 const TRIED_EACH: usize = 4;
 const TILE: u32 = 360;
-const DRAW_LIMIT: Duration = Duration::from_secs(20);
+/// Tests get longer: a machine that draws without a graphics card is slow.
+const DRAW_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 180 } else { 20 });
 /// Cameras of the scene that are looked out of to find what is there.
 const OUTLOOKS: usize = 6;
 /// Where in the frame they look, as shares of its half width and height.

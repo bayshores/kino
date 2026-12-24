@@ -18,6 +18,7 @@ pub mod media_keys;
 pub mod notify;
 pub mod optical_flow;
 pub mod permissions;
+mod resources;
 pub mod script_host;
 mod serve_session;
 pub mod shell;
@@ -74,7 +75,7 @@ pub use haptics::{Tap, disable_taps, set_taps_wanted, tap};
 pub use helpers::{
     CancellationToken, CutoutHelper, FramesHelper, FramesProcessRequest, HelperDiscovery,
     HelperKind, HelperStaleness, MeasureHelper, MeasureJobs, RecorderHelper, VoiceHelper,
-    compute_file_sha256, discover_asset,
+    compute_file_sha256,
 };
 pub use live_picture::{LivePicture, LivePictureReader};
 pub use media_keys::{
@@ -91,6 +92,7 @@ pub use permissions::{
     open_permission_settings, probe_tcc_fresh, relaunch_current_app, request_folder_access,
     request_permission, reveal_running_app,
 };
+pub use resources::{discover_asset, resources_dir, resources_dir_of};
 pub use script_host::{
     DrawFrameRequest, DrawFrameResult, MountScriptRequest, MountScriptResult, ScriptHost,
     ScriptHostConfig, WkWebViewScriptHost,

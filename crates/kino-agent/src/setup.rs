@@ -279,23 +279,20 @@ impl SetupReport {
 }
 
 /// Finds the `skills/kino` folder that belongs to the program at `kino_bin`:
-/// `KINO_SKILL_SOURCE`, then the app's own copy (`kino.app/Contents/Resources`), then the
-/// source checkout the program was built in, then the current folder.
+/// `KINO_SKILL_SOURCE`, then the copy installed with it (`kino_platform::resources_dir_of`), then
+/// the source checkout the program was built in, then the current folder.
 pub fn discover_skill_source(kino_bin: &Path) -> Option<PathBuf> {
     let explicit = std::env::var("KINO_SKILL_SOURCE")
         .ok()
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
-    let in_app = kino_bin
-        .ancestors()
-        .nth(2)
-        .map(|contents| contents.join("Resources"));
+    let installed = kino_platform::resources_dir_of(kino_bin);
     let checkout = kino_bin.ancestors().take(5).map(Path::to_path_buf);
     let here = std::env::current_dir().ok();
     explicit
         .into_iter()
         .chain(
-            in_app
+            installed
                 .into_iter()
                 .chain(checkout)
                 .chain(here)
