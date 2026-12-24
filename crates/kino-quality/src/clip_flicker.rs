@@ -43,6 +43,15 @@ impl ClipFlicker {
     }
 }
 
+/// A clip on screen that nobody has read, once a file however many shots it is cut into.
+pub(crate) struct UnreadClip<'a> {
+    pub item: &'a ViewItem,
+    pub why: Unread,
+    pub shots: usize,
+    /// The second at which the first of them shows.
+    pub first: f64,
+}
+
 /// Why nobody knows where a clip flashes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Unread {
@@ -53,21 +62,28 @@ pub enum Unread {
     Broken,
 }
 
-impl Unread {
-    /// The finding for the clip of this name.
-    pub(crate) fn told(self, clip: &str) -> Finding {
-        let why = match self {
-            Self::NotYet => {
+impl UnreadClip<'_> {
+    pub(crate) fn told(&self) -> Finding {
+        let clip = &self.item.name;
+        let why = match self.why {
+            Unread::NotYet => {
                 let told = format!(
                     "I didn't check for flashing in the clip \"{clip}\", because I ran out of time. The next check will do it."
                 );
                 return Finding::new("flashing", Severity::Info, told);
             }
-            Self::TooLong => "it's too long",
-            Self::TooLarge => "it's larger than 1080p",
-            Self::Broken => "I couldn't read the file",
+            Unread::TooLong => "it's too long",
+            Unread::TooLarge => "it's larger than 1080p",
+            Unread::Broken => "I couldn't read the file",
         };
-        not_checked(&format!("the clip \"{clip}\", because {why}"), "it")
+        let mut place = format!("the clip \"{clip}\", because {why}");
+        if self.shots > 1 {
+            let first = self.first as u64;
+            let (minute, second) = (first / 60, first % 60);
+            let shots = self.shots;
+            place += &format!(". You use it in {shots} shots, first at {minute}:{second:02}");
+        }
+        not_checked(&place, "it")
     }
 }
 

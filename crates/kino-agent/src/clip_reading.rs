@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
-use kino_quality::{ClipFlicker, Severity, Unread};
+use kino_quality::{ClipFlicker, Finding, Severity, Unread};
 use kino_schema::{Document, LayerType, Scene};
 use kino_store::MediaRecord;
 use serde_json::Value;
@@ -16,6 +16,9 @@ use crate::review::exceeds_shot_decode_limit;
 
 /// A check starts no other clip after this long: the next one goes on.
 pub(crate) const CHECK_READS: Duration = Duration::from_secs(40);
+
+/// The receipt of a final render names this many places nobody looked at, and counts the rest.
+const RECEIPT_NAMES: usize = 3;
 
 /// Where a clip flashes by itself, or why nobody knows.
 fn flicker_of(record: &MediaRecord) -> Result<ClipFlicker, Unread> {
@@ -118,8 +121,44 @@ fn shown_clips<'a>(doc: &'a Document, scenes: &[&'a Scene]) -> HashSet<&'a str> 
 /// What nobody looked at for flashing, for the receipt of a final render.
 pub(crate) fn unseen_note(svc: &AgentService, project_id: &str, scene_id: &str) -> String {
     let report = svc.last_full_check(project_id, scene_id);
-    (report.iter().flat_map(|report| &report.findings))
+    report.map_or_else(String::new, |report| unseen_lines(&report.findings))
+}
+
+fn unseen_lines(findings: &[Finding]) -> String {
+    let unseen: Vec<&Finding> = (findings.iter())
         .filter(|finding| finding.rule == "flashing" && finding.severity == Severity::Info)
+        .collect();
+    let (named, more) = unseen.split_at(unseen.len().min(RECEIPT_NAMES));
+    let mut lines: String = (named.iter())
         .map(|finding| format!("\n{}", finding.message))
-        .collect()
+        .collect();
+    let clips = match more.len() {
+        0 => return lines,
+        1 => "is 1 more clip".to_string(),
+        more => format!("are {more} more clips"),
+    };
+    lines.push_str(&format!(
+        "\nAnd there {clips} I didn't check: check {{\"rules\":[\"flashing\"]}}."
+    ));
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_receipt_names_three_places_and_counts_the_rest() {
+        let unseen = |many: usize| {
+            let found = |at| Finding::new("flashing", Severity::Info, format!("Place {at}."));
+            unseen_lines(&(1..=many).map(found).collect::<Vec<_>>())
+        };
+        assert_eq!(unseen(3), "\nPlace 1.\nPlace 2.\nPlace 3.");
+        let four = unseen(4);
+        assert!(
+            four.starts_with(&unseen(3)) && !four.contains("Place 4"),
+            "{four}"
+        );
+        assert!(four.contains("1 more"), "{four}");
+    }
 }

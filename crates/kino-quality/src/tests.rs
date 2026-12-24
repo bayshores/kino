@@ -10,7 +10,6 @@ use kino_schema::{
 };
 use serde_json::{Value, json};
 
-use crate::ClipFlicker;
 use crate::auto_fix::{fix_ops_for, keep_layouts};
 use crate::catalog::{
     FINAL_GATES, RULES, SILENCED_BY, TASTE_RULES, TASTE_WARNINGS, blocks_final, check_scene,
@@ -30,6 +29,7 @@ use crate::types::{
     StyleSpineBeat, TextEntrances,
 };
 use crate::waivers::{stale_waivers, waiver_for};
+use crate::{ClipFlicker, Unread};
 
 // ---------------------------------------------------------------- Test helpers
 
@@ -979,6 +979,43 @@ fn blinker(from: f64, to: f64) -> Layer {
 }
 
 #[test]
+fn a_file_nobody_read_is_named_once() {
+    let (mut doc, mut scene) = make_doc_and_scene(70.0);
+    (scene.width, scene.height) = (64.0, 36.0);
+    scene.layers = (0..3)
+        .map(|shot| {
+            let mut clip = create_layer(LayerType::Video);
+            clip.id = format!("shot{shot}");
+            (clip.name, clip.src) = (clip.id.clone(), "/api/media/party.mp4".to_string());
+            (clip.x, clip.y, clip.width, clip.height) = (0.0, 0.0, 64.0, 36.0);
+            (clip.media_source_duration, clip.opacity) = (70.0, 0.0);
+            let starts = 62.0 + f64::from(shot);
+            let cut = make_timed_anim("in", "opacity", 0.0, 1.0, starts, starts + 0.01, "linear");
+            clip.animations.push(cut);
+            clip
+        })
+        .collect();
+    doc.scenes = vec![scene.clone()];
+    let draw = FnFrameProvider {
+        func: |_sid, _time, w, h| Ok(solid_frame(w, h, 9, 9, 9, 255)),
+    };
+    let mut ctx = CheckContext::new().with_frame_provider(&draw);
+    ctx.unread_clips
+        .insert("/api/media/party.mp4".to_string(), Unread::TooLong);
+    let options = CheckOptions {
+        codes: Some(vec!["flashing".to_string()]),
+        sample_fps: Some(30.0),
+        ..CheckOptions::full()
+    };
+    let found = check_scene(&doc, &scene, &options, &ctx).unwrap().findings;
+    let told = "clip \"shot0\", because it's too long. You use it in 3 shots, first at 1:02. Watch";
+    assert!(
+        found.len() == 1 && found[0].message.contains(told),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn a_restless_clip_is_read_once_and_whole() {
     let strobe = |time: f64| (time * 8.0 + 1e-6).floor() as i64 % 2 == 0;
     // A lamp that blinks and changes nothing does not use up the pictures of the clip.
@@ -990,8 +1027,12 @@ fn a_restless_clip_is_read_once_and_whole() {
     let found = restless(4.0, Some(blinker(1.0, 2.2)), strobe);
     let told = &found[0].message;
     assert!(told.contains("from 0") && found.len() == 1, "{told}");
-    // Longer than one check reads: it says what nobody looked at.
-    let found = restless(60.0, None, |_| true);
+    // Longer than one check reads: it says what nobody looked at, once for a file in two layers.
+    let mut again = create_layer(LayerType::Video);
+    (again.name, again.src) = ("again".to_string(), "/api/media/party.mp4".to_string());
+    (again.x, again.y, again.width, again.height) = (0.0, 0.0, 64.0, 36.0);
+    again.media_source_duration = 60.0;
+    let found = restless(60.0, Some(again), |_| true);
     let told = &found[0];
     assert!(
         found.len() == 1 && told.severity == Severity::Info,

@@ -12,7 +12,7 @@ use crate::check_view::{
     CheckView, ViewItem, area, box_at, contrast_of, fill_colors_at, hex_rgba, intersection,
     luminance, overlap_area, paint_colors, round_box, runs, sec,
 };
-use crate::clip_flicker::{Unread, clip_windows, not_checked};
+use crate::clip_flicker::{UnreadClip, clip_windows, not_checked};
 use crate::flashing::{Cells, Flashes, Kind, flashes_in, luminance_transitions};
 use crate::programs::{ProgramFacts, ProgramTime, SLOW_FRAME_MS, letters_near, touching};
 use crate::techniques::{covered_at, techniques_used, transitions};
@@ -1528,7 +1528,7 @@ struct Suspects<'a> {
     /// The same for what a clip does by itself.
     clips: Vec<(&'a ViewItem, (usize, usize))>,
     /// Clips nobody has read for that, and why.
-    unread: Vec<(&'a ViewItem, Unread)>,
+    unread: Vec<UnreadClip<'a>>,
 }
 
 /// Where layers change often enough to flash, in samples: every stretch with more than twice
@@ -1591,8 +1591,22 @@ fn flash_windows<'a>(view: &'a CheckView, ctx: &'a CheckContext<'_>) -> Suspects
             found.clips.push((item, (from, to)));
         }
         let unread = item.src.as_ref().and_then(|src| ctx.unread_clips.get(src));
-        if let Some(&why) = unread.filter(|_| shown.iter().any(|shown| *shown > 0.0)) {
-            found.unread.push((item, why));
+        let first = shown.iter().position(|shown| *shown > 0.0);
+        if let (Some(&why), Some(first)) = (unread, first) {
+            let first = view.times[first];
+            let mut known = found.unread.iter_mut();
+            match known.find(|clip| clip.item.src == item.src) {
+                Some(clip) => {
+                    clip.shots += 1;
+                    clip.first = clip.first.min(first);
+                }
+                None => found.unread.push(UnreadClip {
+                    item,
+                    why,
+                    shots: 1,
+                    first,
+                }),
+            }
         }
         if !own.is_empty() {
             found.layers.push(Flicker { item, changes: own });
@@ -1626,27 +1640,27 @@ fn data_flashing(
     let suspects = flash_windows(view, ctx);
     // What the layers do comes first, so a restless clip cannot use up the pictures it needs.
     let mut looked: BTreeSet<usize> = BTreeSet::new();
-    let mut late: Vec<(Option<&str>, usize, usize)> = Vec::new();
+    // What is left over, once a file however many shots it is cut into.
+    let mut late: Vec<(Option<&ViewItem>, usize, usize)> = Vec::new();
     let layers = suspects.windows.iter().map(|window| (None, *window));
-    let clips = (suspects.clips.iter()).map(|(item, window)| (Some(item.name.as_str()), *window));
-    for (name, (from, to)) in layers.chain(clips) {
+    let clips = (suspects.clips.iter()).map(|(item, window)| (Some(*item), *window));
+    for (item, (from, to)) in layers.chain(clips) {
         let new = (from..=to).filter(|at| !looked.contains(at));
         let new: Vec<usize> = new.collect();
         let (now, rest) = new.split_at(new.len().min(FLASH_FRAMES - looked.len()));
         looked.extend(now);
         if let (Some(&first), Some(&last)) = (rest.first(), rest.last()) {
-            match late.last_mut().filter(|was| was.0 == name) {
-                Some(was) => was.2 = last,
-                None => late.push((name, first, last)),
+            let file = |item: Option<&ViewItem>| item.and_then(|item| item.src.clone());
+            match late.iter_mut().find(|was| file(was.0) == file(item)) {
+                Some(was) => (was.1, was.2) = (was.1.min(first), was.2.max(last)),
+                None => late.push((item, first, last)),
             }
         }
     }
-    let mut unseen: Vec<Finding> = (suspects.unread.iter())
-        .map(|(item, why)| why.told(&item.name))
-        .collect();
-    unseen.extend(late.into_iter().map(|(name, first, last)| {
-        let name = name.map_or("the layers".to_string(), |name| {
-            format!("the clip \"{name}\"")
+    let mut unseen: Vec<Finding> = suspects.unread.iter().map(UnreadClip::told).collect();
+    unseen.extend(late.into_iter().map(|(item, first, last)| {
+        let name = item.map_or("the layers".to_string(), |item| {
+            format!("the clip \"{}\"", item.name)
         });
         let [from, to] = [first, last].map(|at| view.times[at].round());
         not_checked(&format!("{name} from {from} to {to} seconds"), "that part")
