@@ -9,87 +9,52 @@ use std::path::PathBuf;
 use kino_ml::transcribe::WhisperModelSpec;
 use serde_json::{Value, json};
 
-use crate::AgentService;
+use crate::local_models::LocalModel;
 
-/// Where the models come from: one commit of the community's Core ML build.
-const MODELS: &str = "https://huggingface.co/AhmadYarAI/EdgeTAM-CoreML-Video/resolve/6bfdd4765e42508c7707566fff52e65add8b8e3a/models";
-/// What each model's folder holds.
-const PARTS: [(&str, &str); 3] = [
-    ("Data/com.apple.CoreML/weights", "weight.bin"),
-    ("Data/com.apple.CoreML", "model.mlmodel"),
-    ("", "Manifest.json"),
-];
-/// Each model, with the bytes and SHA-256 of its `PARTS`.
-const FILES: [(&str, [(u64, &str); 3]); 4] = [
-    (
-        "EdgeTAMVideoImageEncoder.mlpackage",
-        [
-            (
-                9_818_944,
-                "f7ada643c1a6e6620c0aeb4721c7b9359f2bee46c3ef9b96aebae91e86c15d23",
-            ),
-            (
-                206_807,
-                "3f2ae60d50317272cddcd2f0332822d41feafa675f2ff8b785000248ca05c571",
-            ),
-            (
-                617,
-                "cdddef0d344d201c580392f3721c606c7a777267d281c7a6775bacffcfc9d680",
-            ),
-        ],
-    ),
-    (
-        "EdgeTAMVideoInitializer.mlpackage",
-        [
-            (
-                12_983_104,
-                "43a41f814b013eef963ecc20db7f42015496ad4cf8ebeb13986c4a2e53350345",
-            ),
-            (
-                118_000,
-                "9f3d8a15689bb26aa66f1df60f945e64c405dea8c50fc178ebfe8a6fd062119d",
-            ),
-            (
-                617,
-                "fb5bab877951c4adf5c231edae0b62d8be5d75ba7219555db45aa071cb4c91f7",
-            ),
-        ],
-    ),
-    (
-        "EdgeTAMVideoMemoryEncoder.mlpackage",
-        [
-            (
-                3_890_432,
-                "c8a7cda81c1cd0c4fafc94fd14d755d306fa50750dd8d022f974239601dc6f1d",
-            ),
-            (
-                99_581,
-                "b563553e5148ba8eb75012ea807a18ea809e1399108efd7834fe57f2fb0130dd",
-            ),
-            (
-                617,
-                "c61f3a11f60fedc7d40b843b9993fbec23458073e398401240fc7612b5c555e5",
-            ),
-        ],
-    ),
-    (
-        "EdgeTAMVideoPropagator.mlpackage",
-        [
-            (
-                27_328_768,
-                "02d87590e86910e597a8e26713dc32fc4e3a063bbb054f85b2220600f9d38a71",
-            ),
-            (
-                281_206,
-                "2818760b9a5e08a9a551dfd077384001d50311f59c09b199d49045e613491671",
-            ),
-            (
-                617,
-                "1d6038954a84dceaa571a4a7444ab3aa85a58dfbd66dd2e841c910105977b23e",
-            ),
-        ],
-    ),
-];
+/// One file of a model: its package, the folder in it, its name, bytes and SHA-256. They come from
+/// one commit of the community's Core ML build.
+macro_rules! file {
+    ($package:literal, $inside:literal, $file:literal, $bytes:literal, $sha256:literal) => {
+        (
+            concat!($package, ".mlpackage", $inside),
+            WhisperModelSpec {
+                file: $file,
+                url: concat!(
+                    "https://huggingface.co/AhmadYarAI/EdgeTAM-CoreML-Video/resolve/6bfdd4765e42508c7707566fff52e65add8b8e3a/models/",
+                    $package, ".mlpackage", $inside, "/", $file
+                ),
+                bytes: $bytes,
+                sha256: $sha256,
+            },
+        )
+    };
+}
+
+/// EdgeTAM (55 MB): follows what was pointed at.
+#[rustfmt::skip]
+pub(crate) const FOLLOWER: LocalModel = LocalModel {
+    key: "point",
+    title: "Point at anything",
+    does: "Cuts out and follows anything you point at in a video (macOS 15).",
+    name: "the model that follows a selection",
+    folder: "edgetam",
+    setting: "KINO_FOLLOW_DOWNLOAD",
+    library: false,
+    files: &[
+        file!("EdgeTAMVideoImageEncoder", "/Data/com.apple.CoreML/weights", "weight.bin", 9_818_944, "f7ada643c1a6e6620c0aeb4721c7b9359f2bee46c3ef9b96aebae91e86c15d23"),
+        file!("EdgeTAMVideoImageEncoder", "/Data/com.apple.CoreML", "model.mlmodel", 206_807, "3f2ae60d50317272cddcd2f0332822d41feafa675f2ff8b785000248ca05c571"),
+        file!("EdgeTAMVideoImageEncoder", "", "Manifest.json", 617, "cdddef0d344d201c580392f3721c606c7a777267d281c7a6775bacffcfc9d680"),
+        file!("EdgeTAMVideoInitializer", "/Data/com.apple.CoreML/weights", "weight.bin", 12_983_104, "43a41f814b013eef963ecc20db7f42015496ad4cf8ebeb13986c4a2e53350345"),
+        file!("EdgeTAMVideoInitializer", "/Data/com.apple.CoreML", "model.mlmodel", 118_000, "9f3d8a15689bb26aa66f1df60f945e64c405dea8c50fc178ebfe8a6fd062119d"),
+        file!("EdgeTAMVideoInitializer", "", "Manifest.json", 617, "fb5bab877951c4adf5c231edae0b62d8be5d75ba7219555db45aa071cb4c91f7"),
+        file!("EdgeTAMVideoMemoryEncoder", "/Data/com.apple.CoreML/weights", "weight.bin", 3_890_432, "c8a7cda81c1cd0c4fafc94fd14d755d306fa50750dd8d022f974239601dc6f1d"),
+        file!("EdgeTAMVideoMemoryEncoder", "/Data/com.apple.CoreML", "model.mlmodel", 99_581, "b563553e5148ba8eb75012ea807a18ea809e1399108efd7834fe57f2fb0130dd"),
+        file!("EdgeTAMVideoMemoryEncoder", "", "Manifest.json", 617, "c61f3a11f60fedc7d40b843b9993fbec23458073e398401240fc7612b5c555e5"),
+        file!("EdgeTAMVideoPropagator", "/Data/com.apple.CoreML/weights", "weight.bin", 27_328_768, "02d87590e86910e597a8e26713dc32fc4e3a063bbb054f85b2220600f9d38a71"),
+        file!("EdgeTAMVideoPropagator", "/Data/com.apple.CoreML", "model.mlmodel", 281_206, "2818760b9a5e08a9a551dfd077384001d50311f59c09b199d49045e613491671"),
+        file!("EdgeTAMVideoPropagator", "", "Manifest.json", 617, "1d6038954a84dceaa571a4a7444ab3aa85a58dfbd66dd2e841c910105977b23e"),
+    ],
+};
 /// The most spots `points` or `exclude` takes.
 const MAX_SPOTS: usize = 24;
 
@@ -151,6 +116,15 @@ impl Pick {
     /// The clip's frame following starts from.
     pub fn start(&self, fps: f64) -> usize {
         self.points.first().map_or(0, |spot| self.frame(spot, fps))
+    }
+
+    /// Every frame something was pointed at in, in order.
+    pub fn frames(&self, fps: f64) -> Vec<usize> {
+        let spots = self.points.iter().chain(&self.exclude);
+        let mut frames: Vec<usize> = spots.map(|spot| self.frame(spot, fps)).collect();
+        frames.sort();
+        frames.dedup();
+        frames
     }
 
     pub fn places(spots: &[Spot]) -> Vec<[f64; 2]> {
@@ -223,48 +197,6 @@ pub(crate) fn helper_spots(
         .chain(exclude.iter().map(|spot| one(spot, "drop")))
         .collect::<Vec<_>>()
         .join(";")
-}
-
-/// Where the models are kept.
-pub(crate) fn folder(svc: &AgentService) -> PathBuf {
-    svc.config().data_dir.join("models/edgetam")
-}
-
-/// Makes the models ready, fetching them on first use, or says why they are not.
-pub(crate) async fn ready(svc: &AgentService) -> Result<(), String> {
-    /// One fetch at a time: a second call finds the files there.
-    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let folder = folder(svc);
-    let _one = ONE.lock().await;
-    for (model, parts) in &FILES {
-        for ((inside, file), (bytes, sha256)) in PARTS.iter().zip(parts) {
-            let at = folder.join(model).join(inside);
-            if at.join(file).is_file() {
-                continue;
-            }
-            let off = std::env::var("KINO_FOLLOW_DOWNLOAD").is_ok_and(|v| v == "0");
-            if off || svc.config().no_outside || crate::transcripts::fetch_refused().is_some() {
-                return Err(format!(
-                    "the model that follows a selection (EdgeTAM, 55 MB, fetched once) is not here and kino may not fetch it; its files go in {}",
-                    folder.display()
-                ));
-            }
-            let slash = if inside.is_empty() { "" } else { "/" };
-            let url = format!("{MODELS}/{model}/{inside}{slash}{file}");
-            let spec = WhisperModelSpec {
-                file,
-                url: &url,
-                bytes: *bytes,
-                sha256,
-            };
-            crate::transcripts::fetch_model(&at, spec)
-                .await
-                .map_err(|why| {
-                    format!("the model that follows a selection could not be fetched: {why}")
-                })?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -149,7 +149,8 @@ pub(crate) fn box_blur(a: &mut [f32], tmp: &mut [f32], width: usize, height: usi
 }
 
 /// A guided filter of the matte against the picture's luma, then a contrast curve around half,
-/// on the subject's box with room (`refineEdges`).
+/// on the subject's box with room (`refineEdges`). The radius stays small beside a small subject:
+/// from 32 by 32 px up it is the whole 8, and 10 px across is smoothed over 2.
 pub fn refine_edges(
     matte: &[u8],
     guide: &[u8],
@@ -163,7 +164,8 @@ pub fn refine_edges(
     if radius <= 0.0 {
         return matte.to_vec();
     }
-    let r = radius.round().max(1.0) as usize;
+    let area = matte.iter().filter(|v| **v >= HALF).count() as f64;
+    let r = radius.min(area.sqrt() / 4.0).round().max(1.0) as usize;
     let room = 2 * r + 2;
     let (left, top) = (left.saturating_sub(room), top.saturating_sub(room));
     let (right, bottom) = (
@@ -1454,6 +1456,16 @@ pub fn finish_subject(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smoothing_the_edge_keeps_a_small_thing() {
+        let (w, h) = (80, 60);
+        let inside = |n: usize| (30..40).contains(&(n % w)) && (20..30).contains(&(n / w));
+        let matte: Vec<u8> = (0..w * h).map(|n| 255 * u8::from(inside(n))).collect();
+        let smooth = refine_edges(&matte, &vec![120; w * h], w, h, REFINE_RADIUS);
+        let left = smooth.iter().filter(|v| **v >= HALF).count();
+        assert!((70..=110).contains(&left), "{left} of 100");
+    }
 
     #[test]
     fn a_matte_is_cleaned_steadied_and_finished_like_the_original() {
