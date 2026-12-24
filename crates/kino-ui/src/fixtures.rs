@@ -9,10 +9,12 @@ use std::sync::Arc;
 
 use gpui::{Context, RenderImage};
 use kino_agent::connections::{AgentLink, CommandLink, Connections};
+use kino_agent::mods::ModState;
 use kino_agent::providers::ProviderKind;
 use kino_agent::recorder::RecordingSnapshot;
 use kino_agent::setup::SingleClient;
 use kino_agent::swarm::{SwarmSession, SwarmWorkerSpec, SwarmWorkerState, SwarmWorkerStatus};
+use kino_agent::types::ServiceConfig;
 
 use crate::lanes::LaneBlock;
 use crate::shell::KinoWorkspaceView;
@@ -47,6 +49,7 @@ pub const DESIGN_FIXTURES: &[&str] = &[
     "playing",
     "settings",
     "settings-video",
+    "settings-mods",
     "settings-news",
     "recorder",
     "recorder-running",
@@ -203,6 +206,7 @@ pub fn fixture(name: &str) -> Result<AppState, String> {
         }
         "settings" => settings(SettingsSection::General),
         "settings-video" => settings(SettingsSection::Video),
+        "settings-mods" => settings(SettingsSection::Mods),
         "settings-news" => settings(SettingsSection::Updates),
         "recorder" => recorder(),
         "recorder-running" => {
@@ -346,6 +350,18 @@ fn settings(section: SettingsSection) -> AppState {
         ],
         command: CommandLink::UpToDate("/usr/local/bin/kino".into()),
     });
+    let here = [
+        ModState::Out,
+        ModState::Installed,
+        ModState::Installed,
+        ModState::Installing(43),
+        ModState::Failed("GitHub did not answer. Check the internet connection.".into()),
+    ];
+    let nothing = std::env::temp_dir().join("kino-without-mods");
+    s.mods = kino_agent::mods::list(&ServiceConfig::new(nothing));
+    for (one, state) in s.mods.iter_mut().zip(here) {
+        one.state = state;
+    }
     s.settings.render_cache_used_bytes = 18_000_000_000;
     s.settings.preview_cache_used_bytes = 6_000_000_000;
     s.settings.render_cache_mb = 30_000;

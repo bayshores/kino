@@ -1278,6 +1278,9 @@ impl<'a> Backdrop<'a> {
 
 /// LaMa (Apache-2.0, 208 MB): paints a hole from what is around it.
 pub(crate) const PAINTER: LocalModel = LocalModel {
+    key: "painter",
+    title: "Background painter",
+    does: "Fills in what was behind someone who is cut out.",
     name: "the painting model",
     folder: "hf/Carve/LaMa-ONNX",
     setting: "KINO_PAINT_DOWNLOAD",

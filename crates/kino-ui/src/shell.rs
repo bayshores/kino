@@ -328,8 +328,8 @@ pub struct KinoWorkspaceView {
     pub shot_note_draft: String,
     pub pack_path_draft: String,
     pub browse_packs_open: bool,
-    /// Whether Settings has asked which agents are connected yet, for its Agents tile.
-    settings_asked_connections: bool,
+    /// The open Settings page asked for what it shows.
+    settings_asked: bool,
     pub palette_selected_index: usize,
     pub timeline_zoom: f32,
     pub loop_playback: bool,
@@ -601,7 +601,7 @@ impl KinoWorkspaceView {
             shot_note_draft: String::new(),
             pack_path_draft: String::new(),
             browse_packs_open: false,
-            settings_asked_connections: false,
+            settings_asked: false,
             palette_selected_index: 0,
             timeline_zoom: 1.0,
             loop_playback: true,
@@ -1607,6 +1607,7 @@ impl KinoWorkspaceView {
                 LiveEvent::ConnectionsChanged(connections) => {
                     self.state.connections = Some(connections);
                 }
+                LiveEvent::ModsChanged(mods) => self.state.mods = mods,
                 LiveEvent::AgentModels(lists) => {
                     self.state.agent_model_lists = lists;
                 }
@@ -4983,8 +4984,10 @@ impl KinoWorkspaceView {
         match event {
             SettingsEvent::SelectSection(sec) => {
                 self.state.screen = AppScreen::Settings(sec);
-                if sec == SettingsSection::Agents {
-                    self.send_bridge_cmd(UiCommand::ReadConnections);
+                match sec {
+                    SettingsSection::Agents => self.send_bridge_cmd(UiCommand::ReadConnections),
+                    SettingsSection::Mods => self.send_bridge_cmd(UiCommand::ReadMods),
+                    _ => {}
                 }
             }
             SettingsEvent::SetThemePreference(pref) => {
@@ -5173,6 +5176,8 @@ impl KinoWorkspaceView {
             SettingsEvent::InstallCommand => {
                 self.send_bridge_cmd(UiCommand::InstallCommand);
             }
+            SettingsEvent::InstallMod(key) => self.send_bridge_cmd(UiCommand::InstallMod(key)),
+            SettingsEvent::RemoveMod(key) => self.send_bridge_cmd(UiCommand::RemoveMod(key)),
             SettingsEvent::SetPerformancePreset(preset) => {
                 let (frames, free_mem, helpers) = preset.values();
                 self.state.settings.render_frames_at_once = frames;
@@ -6666,9 +6671,11 @@ impl KinoWorkspaceView {
     ) -> AnyElement {
         match self.state.screen {
             AppScreen::Settings(_) => {
-                if !self.settings_asked_connections && self.state.connections.is_none() {
-                    self.settings_asked_connections = true;
-                    self.send_bridge_cmd(UiCommand::ReadConnections);
+                if !std::mem::replace(&mut self.settings_asked, true) {
+                    self.send_bridge_cmd(UiCommand::ReadMods);
+                    if self.state.connections.is_none() {
+                        self.send_bridge_cmd(UiCommand::ReadConnections);
+                    }
                 }
                 let entity = cx.entity().clone();
                 render_settings_with(
@@ -6688,6 +6695,7 @@ impl KinoWorkspaceView {
                 .into_any_element()
             }
             AppScreen::YourVideo => {
+                self.settings_asked = false;
                 if self.state.stage_mode == StageMode::NewVideo {
                     return self.render_home(theme, viewport_w, viewport_h, window, cx);
                 }

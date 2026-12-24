@@ -7,6 +7,7 @@
 pub mod preview;
 pub mod protocol;
 pub mod session;
+pub mod tool_input;
 pub mod tools;
 
 use std::sync::Arc;
@@ -26,12 +27,13 @@ pub use session::{
     MeterImage, MeterRecord, MeterRecorder, ResolvedSession, resolve_current_session,
     resolve_session_from_table,
 };
+pub use tool_input::{SchemaValidationError, schema_refusal, validate_tool_input};
 pub use tools::{
     AGENT_INSTRUCTIONS, ALWAYS_LOAD_TOOLS, CHANNEL_INSTRUCTIONS, INSTRUCTIONS_CHAR_LIMIT, JsonNode,
     KEEP_UNKNOWN_KEYS_TOOLS, LIBRARY_TOPICS, LOOK_MODES, NOTES_ACTIONS, RECONNECT_LINE,
-    RELOADED_LINE, SEARCH_KINDS, SchemaValidationError, TOOL_LIST_TOKEN_BUDGET, ToolBudgetReport,
-    ToolListSnapshot, compact_schema, compact_tool, default_agent_tools, measure_tool_definitions,
-    render_preview_tool, schema_refusal, tool_keeps_unknown_keys, tools_hash, validate_tool_input,
+    RELOADED_LINE, SEARCH_KINDS, TOOL_LIST_TOKEN_BUDGET, ToolBudgetReport, ToolListSnapshot,
+    compact_schema, compact_tool, default_agent_tools, measure_tool_definitions,
+    render_preview_tool, tool_keeps_unknown_keys, tools_hash,
 };
 
 /// Configuration for the MCP stdio server.

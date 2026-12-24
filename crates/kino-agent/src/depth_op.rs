@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::depth_file::{DepthClip, Note, Shot, Writer, stretches};
+use crate::local_models::LocalModel;
 use crate::reach_ops::Reached;
 use crate::track_op::{cutout_helper, library_file, probe_video};
 
@@ -27,36 +28,45 @@ const WIDTH: u32 = 518;
 const HEIGHT: u32 = 392;
 const PIXELS: usize = (WIDTH * HEIGHT) as usize;
 const MODEL: &str = "DepthAnythingV2SmallF16.mlpackage";
-/// The model's three files: folder, name, address, bytes and SHA-256.
-const MODEL_FILES: [(&str, WhisperModelSpec<'static>); 3] = [
-    (
-        "Data/com.apple.CoreML/weights",
-        WhisperModelSpec {
-            file: "weight.bin",
-            url: "https://huggingface.co/apple/coreml-depth-anything-v2-small/resolve/cfef6f6f2a70783dedc0bfae40cecbc2052285d3/DepthAnythingV2SmallF16.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
-            bytes: 49_419_072,
-            sha256: "fa60d9b6a155734f59029ebb882fd54e549bfaee3539c1a9cbd2cbbab64a0fed",
-        },
-    ),
-    (
-        "Data/com.apple.CoreML",
-        WhisperModelSpec {
-            file: "model.mlmodel",
-            url: "https://huggingface.co/apple/coreml-depth-anything-v2-small/resolve/cfef6f6f2a70783dedc0bfae40cecbc2052285d3/DepthAnythingV2SmallF16.mlpackage/Data/com.apple.CoreML/model.mlmodel",
-            bytes: 399_433,
-            sha256: "44ac97a3efcfd52113183fb2862ff59cd0368e9ec2e30a90a54980dd11407042",
-        },
-    ),
-    (
-        "",
-        WhisperModelSpec {
-            file: "Manifest.json",
-            url: "https://huggingface.co/apple/coreml-depth-anything-v2-small/resolve/cfef6f6f2a70783dedc0bfae40cecbc2052285d3/DepthAnythingV2SmallF16.mlpackage/Manifest.json",
-            bytes: 617,
-            sha256: "2883ae290c48fe916dc5ececac03a7d847fa277165a49ef5652fa1d2b9cb55f7",
-        },
-    ),
-];
+/// Depth Anything V2 Small as Apple's Core ML build (Apache-2.0, 50 MB).
+pub(crate) const DEPTH: LocalModel = LocalModel {
+    key: "depth",
+    title: "Depth",
+    does: "Lights a shot from inside and puts words behind things.",
+    name: "the depth model",
+    folder: "depth",
+    setting: "KINO_DEPTH_DOWNLOAD",
+    library: false,
+    files: &[
+        (
+            "DepthAnythingV2SmallF16.mlpackage/Data/com.apple.CoreML/weights",
+            WhisperModelSpec {
+                file: "weight.bin",
+                url: "https://huggingface.co/apple/coreml-depth-anything-v2-small/resolve/cfef6f6f2a70783dedc0bfae40cecbc2052285d3/DepthAnythingV2SmallF16.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
+                bytes: 49_419_072,
+                sha256: "fa60d9b6a155734f59029ebb882fd54e549bfaee3539c1a9cbd2cbbab64a0fed",
+            },
+        ),
+        (
+            "DepthAnythingV2SmallF16.mlpackage/Data/com.apple.CoreML",
+            WhisperModelSpec {
+                file: "model.mlmodel",
+                url: "https://huggingface.co/apple/coreml-depth-anything-v2-small/resolve/cfef6f6f2a70783dedc0bfae40cecbc2052285d3/DepthAnythingV2SmallF16.mlpackage/Data/com.apple.CoreML/model.mlmodel",
+                bytes: 399_433,
+                sha256: "44ac97a3efcfd52113183fb2862ff59cd0368e9ec2e30a90a54980dd11407042",
+            },
+        ),
+        (
+            "DepthAnythingV2SmallF16.mlpackage",
+            WhisperModelSpec {
+                file: "Manifest.json",
+                url: "https://huggingface.co/apple/coreml-depth-anything-v2-small/resolve/cfef6f6f2a70783dedc0bfae40cecbc2052285d3/DepthAnythingV2SmallF16.mlpackage/Manifest.json",
+                bytes: 617,
+                sha256: "2883ae290c48fe916dc5ececac03a7d847fa277165a49ef5652fa1d2b9cb55f7",
+            },
+        ),
+    ],
+};
 /// The longest stretch one call reads (30 ms a frame), so one edit never runs for minutes.
 const MAX_SECONDS: f64 = 60.0;
 /// Faster clips are read every second, third ... frame.
@@ -342,28 +352,14 @@ fn measure(job: Job) -> Result<(usize, usize), String> {
     })
 }
 
-/// The model's folder, fetched on first use. Answers whether it was fetched now.
+/// The model's package, fetched on first use. Answers whether it was fetched now.
 async fn model(svc: &AgentService) -> Result<(PathBuf, bool), String> {
-    let folder = svc.config().data_dir.join("models/depth").join(MODEL);
-    let missing: Vec<_> = MODEL_FILES
-        .iter()
-        .filter(|(at, spec)| !folder.join(at).join(spec.file).is_file())
-        .collect();
-    if missing.is_empty() {
-        return Ok((folder, false));
-    }
-    if svc.config().no_outside || crate::transcripts::fetch_refused().is_some() {
-        return Err(format!(
-            "depth needs its model (Depth Anything V2 Small, 50 MB) once, and kino is offline. Put {MODEL} from huggingface.co/apple/coreml-depth-anything-v2-small in {}.",
-            folder.parent().unwrap_or(&folder).display()
-        ));
-    }
-    for (at, spec) in missing {
-        crate::transcripts::fetch_model(&folder.join(at), *spec)
-            .await
-            .map_err(|e| format!("depth could not fetch its model: {e}. Try again."))?;
-    }
-    Ok((folder, true))
+    let config = svc.config();
+    let fetched = !crate::local_models::here(&DEPTH, &config.data_dir);
+    crate::local_models::ready(&DEPTH, config)
+        .await
+        .map_err(|not_yet| not_yet.words("its depth model"))?;
+    Ok((DEPTH.home(&config.data_dir).join(MODEL), fetched))
 }
 
 /// How near everything is in one frame of a clip (0 is out of reach), with the grid's width and

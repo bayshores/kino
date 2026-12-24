@@ -24,11 +24,11 @@ use crate::preview::{
     preview_page,
 };
 use crate::session::{MeterRecorder, ResolvedSession};
+use crate::tool_input::{schema_refusal, validate_tool_input};
 use crate::tools::{
     AGENT_INSTRUCTIONS, CHANNEL_INSTRUCTIONS, JsonNode, RECONNECT_LINE, RELOADED_LINE,
     ToolListSnapshot, append_result_line, default_agent_tools, parse_verb, render_preview_tool,
-    schema_refusal, tool_result_error, tool_result_from_response, tools_hash, validate_tool_input,
-    with_home_folders,
+    tool_result_error, tool_result_from_response, tools_hash, with_home_folders,
 };
 
 /// Default MCP protocol version advertised when the client omits one.

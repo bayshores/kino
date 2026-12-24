@@ -101,6 +101,7 @@ pub(crate) fn tile_face(
         Tile::Theme => theme_face(rect, state),
         Tile::Home => home_face(rect, state, theme),
         Tile::Agents => agents_face(rect, state, theme),
+        Tile::Mods => crate::settings_mods::mods_face(rect, state, theme),
         Tile::Video => video_face(rect, state, theme),
         Tile::Stops => stops_face(rect, state, theme),
         Tile::Alerts => alerts_face(rect, state, theme),
@@ -113,7 +114,7 @@ pub(crate) fn tile_face(
 }
 
 /// A drawing over the tile's words, inside its padding.
-fn plain(
+pub(crate) fn plain(
     secs: f32,
     fact: impl Into<SharedString>,
     picture: impl FnOnce(Age) -> AnyElement + 'static,
@@ -136,7 +137,7 @@ fn plain(
 }
 
 /// Room for a drawing inside a tile.
-fn room(rect: Rect) -> (f32, f32) {
+pub(crate) fn room(rect: Rect) -> (f32, f32) {
     (
         (rect.w - 2.0 * TILE_PAD).max(60.0),
         (rect.h - WORDS_H - TILE_PAD).max(40.0),

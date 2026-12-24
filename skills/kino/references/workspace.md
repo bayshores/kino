@@ -28,6 +28,9 @@ Copying between projects, many variants from a CSV, imports, and workspace actio
 - `project {action:"duplicate", id, name:"New name"}` names the copy; without `name`, or with a
   blank one, it is `<old> [copy]`.
 - Project files: `project import /absolute/file.motion` (or `.json`) migrates into a new file.
+- Mods, kino's extras (cleaner cut-outs of drawn characters and more): `project {action:"mods"}` lists
+  them with their size; `install:"drawn"` or `remove:"drawn"` changes one. kino also fetches one by
+  itself when a call needs it, unless the person removed it: then ask them before you install it.
 - Workspace actions: `project {action:"manage", id, options:{resource, action, ...}}`.
   Resources: projects, templates, folders, trash, comments, shares, easings, effects, pieces, media,
   document, csv, exports.

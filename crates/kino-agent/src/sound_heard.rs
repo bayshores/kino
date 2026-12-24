@@ -178,6 +178,9 @@ fn clap_paths(data_dir: &Path) -> Option<ClapModelPaths> {
 
 /// CLAP's audio half in its small form (34 MB): the ear model, which names what a sound is like.
 pub(crate) const EAR: LocalModel = LocalModel {
+    key: "sounds",
+    title: "Sound names",
+    does: "Tells an agent what a sound is, such as rain or a door.",
     name: "the sound model",
     folder: "hf/Xenova/clap-htsat-unfused",
     setting: "KINO_MUSIC_DOWNLOAD",

@@ -78,6 +78,7 @@ pub enum SettingsSection {
     Theme,
     Home,
     Agents,
+    Mods,
     Video,
     AskFirst,
     Alerts,
@@ -94,6 +95,7 @@ impl SettingsSection {
             Self::Theme => "Theme",
             Self::Home => "Home",
             Self::Agents => "Agents",
+            Self::Mods => "Mods",
             Self::Video => "Video",
             Self::AskFirst => "Stop to check",
             Self::Alerts => "Alerts",
@@ -1708,6 +1710,9 @@ pub struct AppState {
     pub app_version: String,
     /// The agents and the `kino` command on this Mac; `None` until the first look.
     pub connections: Option<kino_agent::connections::Connections>,
+    /// The extras kino can add to itself; empty until the first look.
+    #[serde(skip)]
+    pub mods: Vec<kino_agent::mods::Mod>,
     pub screen: AppScreen,
     pub stage_mode: StageMode,
     pub drawer_tab: DrawerTab,
@@ -2077,6 +2082,7 @@ impl AppState {
             video: OpenVideo::empty(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             connections: None,
+            mods: Vec::new(),
             screen: AppScreen::YourVideo,
             stage_mode: StageMode::NewVideo,
             drawer_tab: DrawerTab::Chat,

@@ -68,6 +68,7 @@ mod chat;
 mod connections;
 mod decisions;
 mod engine_call;
+mod mods;
 mod notes;
 mod projects;
 mod recorder;
@@ -361,6 +362,12 @@ pub enum UiCommand {
     ConnectAgent(SingleClient),
     /// The person asked for the `kino` command in Terminal.
     InstallCommand,
+    /// Look at the mods, and keep looking while one is on its way.
+    ReadMods,
+    /// The person asked for this mod.
+    InstallMod(&'static str),
+    /// The person asked to take this mod off the computer.
+    RemoveMod(&'static str),
     RefreshAll,
     /// Direct user modification on the timeline (Layers, Sound, or Film shots).
     TimelineEdit(kino_agent::timeline_edit::TimelineEditOp),
@@ -728,6 +735,8 @@ pub enum LiveEvent {
     UpdateChanged(AppUpdaterState),
     /// The agents and the `kino` command were looked at, at launch or after a change.
     ConnectionsChanged(Connections),
+    /// The mods and how far the ones on their way are.
+    ModsChanged(Vec<kino_agent::mods::Mod>),
     /// Each installed agent app's own models and effort levels, by app (`claude-code`, `codex`,
     /// `agy`).
     AgentModels(BTreeMap<String, crate::state::AgentModelList>),
@@ -882,6 +891,8 @@ struct BridgeRuntimeState {
     updater: Option<Arc<AppUpdater>>,
     /// The agents and the `kino` command; `None` for a one-off snapshot.
     links: Option<ConnectionWork>,
+    /// Tells the window how far the mods are; a newer look takes its place.
+    mods_watch: Option<tokio::task::AbortHandle>,
     /// Lets work beside the bridge send a command back to it; `None` for a one-off snapshot. Weak:
     /// it must not keep the bridge running after the window let go of it.
     cmd_tx: Option<mpsc::WeakUnboundedSender<UiCommand>>,
@@ -1507,6 +1518,7 @@ impl BridgeRuntimeState {
             active_stage_theme_id: None,
             updater: None,
             links: None,
+            mods_watch: None,
             desk_files: Default::default(),
             desk_seen: Default::default(),
             desk_sound_peaks: Default::default(),
@@ -2768,6 +2780,9 @@ async fn handle_ui_command(
         UiCommand::ReadConnections => connections::run(&ctx, ConnectionJob::Read),
         UiCommand::ConnectAgent(client) => connections::run(&ctx, ConnectionJob::Connect(client)),
         UiCommand::InstallCommand => connections::run(&ctx, ConnectionJob::InstallCommand),
+        UiCommand::ReadMods => mods::watch(&mut ctx),
+        UiCommand::InstallMod(key) => mods::install(&mut ctx, key),
+        UiCommand::RemoveMod(key) => mods::remove(&mut ctx, key).await,
         UiCommand::RefreshAll => {
             ctx.state.mark_storage_dirty();
             ctx.sync().await;

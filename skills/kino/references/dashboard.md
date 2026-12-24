@@ -25,6 +25,9 @@ The person can ask you for another app icon: `project {action:"settings",
 appearance:{appIcon:"splice"}}` (`countdown`, `splice`, `film-frame`, `jump-cut`, `keyframe`,
 `slate`). It shows in the Dock while kino is open.
 
+Settings > Mods shows the person kino's extras with one button each. You reach the same list with
+`project {action:"mods"}` ([workspace](workspace.md)).
+
 ## History and notes
 
 - Your edits are grouped into turns. `history` lists them; `history {action:"revert", turn}`

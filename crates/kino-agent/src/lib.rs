@@ -130,6 +130,7 @@ pub mod model_files;
 mod model_finder;
 mod model_pack;
 mod model_sources;
+pub mod mods;
 mod moment;
 mod motion_trace;
 mod mouth_curve;

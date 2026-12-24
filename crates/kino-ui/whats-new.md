@@ -34,6 +34,7 @@ A note you send while the team works reaches every agent right away.
 
 - Your app icon stays when kino is closed.
 - Drawn characters are cut out with cleaner edges.
+- Mods in Settings: add extras to kino, or remove them.
 - What's new is a small card with pictures.
 - Say yes to an agent right in Claude Code.
 - A song that ends on a hit rings out at the end.
