@@ -32,11 +32,11 @@ use crate::mix::{
     quiet_share, song_ending_readout, voice_leveling,
 };
 use crate::music::{
-    FitMusicOp, PeakPlace, PeakPlayingClip, SongBars, SongMoveActionHint, SongMoveKind, SongMoveOp,
-    SongMoveSpec, SongShape, apply_fit_music, apply_song_move_operation, apply_song_moves,
-    build_music_map, dip_at, fade_length, follow_dip, key_distance, key_of, peak_causes,
-    snap_to_song, song_grid,
+    FitMusicOp, SongBars, SongMoveActionHint, SongMoveKind, SongMoveOp, SongMoveSpec, SongShape,
+    apply_fit_music, apply_song_move_operation, apply_song_moves, build_music_map, fade_length,
+    key_distance, key_of, snap_to_song, song_grid,
 };
+use crate::peak_trim::{PeakPlace, PeakPlayingClip, dip_at, follow_dip, peak_causes};
 use crate::sequence::{
     AddSequenceOp, SequenceSceneProps, TransitionConfig, TransitionInput, apply_add_sequence,
     plan_sequence,
@@ -1061,7 +1061,7 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
         ],
         ..both_hot
     };
-    let trims = crate::music::peak_trims(&scene, &[loud_effect]);
+    let trims = crate::peak_trim::peak_trims(&scene, &[loud_effect]);
     let turned: Vec<&str> = (trims.trimmed[0].layers.iter())
         .map(|layer| layer.name.as_str())
         .collect();
@@ -2587,4 +2587,163 @@ fn a_made_sound_is_music_only_when_something_says_so() {
     assert_eq!(joins(None), 0);
     assert_eq!(joins(Some(LayerRole::Sfx)), 0);
     assert_eq!(joins(Some(LayerRole::Music)), 1);
+}
+
+/// A 120 bpm song of 2 s bars with drops at bars 8 and 16, and the document it is fitted in.
+fn song_to_fit(end: f64, payoff: f64) -> (kino_schema::Document, FitMusicOp) {
+    let section = |kind: &str, bar: usize, weight: f64| SongSection {
+        kind: kind.into(),
+        at: bar as f64 * 2.0,
+        weight: Some(weight),
+        bar: Some(bar),
+    };
+    let shape = SongShape {
+        sections: vec![
+            section("intro", 0, 0.4),
+            section("build", 4, 0.5),
+            section("drop", 8, 0.95),
+            section("break", 24, 0.5),
+            section("drop", 32, 0.9),
+        ],
+        seams: Vec::new(),
+        seconds: Some(100.0),
+        whole: true,
+        bars: Some(SongBars {
+            lines: (0..50).map(|i| f64::from(i) * 2.0).collect(),
+            all: vec![-10.0; 50],
+            out: Vec::new(),
+            hits: Vec::new(),
+            last: None,
+        }),
+        voice: Vec::new(),
+        vocals: None,
+        chroma: None,
+        marks: Vec::new(),
+    };
+    let analysis = BeatAnalysis {
+        version: 1,
+        duration: 100.0,
+        bpm: Some(120.0),
+        alt: None,
+        period: Some(0.5),
+        beats: (0..200).map(|i| f64::from(i) * 0.5).collect(),
+        onsets: Vec::new(),
+        confidence: 0.9,
+        note: None,
+        bar_votes: None,
+    };
+    let (mut doc, scene_id) = make_doc_with_scene(end);
+    let mut song = make_audio_layer("song", "Night Walk", "song.mp3", 0.0, 100.0);
+    song.media_source_duration = 100.0;
+    doc.scenes[0].layers.push(song);
+    let op = FitMusicOp {
+        scene_id,
+        layer_id: "song".to_string(),
+        payoff: Some(payoff),
+        turn: None,
+        end: None,
+        plan: None,
+        recut: false,
+        drop: None,
+        pinned: None,
+        shape,
+        analysis,
+    };
+    (doc, op)
+}
+
+/// What `check` says against the song's cuts in the document's first scene.
+fn cut_defects(doc: &kino_schema::Document, op: &FitMusicOp) -> Vec<crate::music::JoinDefect> {
+    let map = build_music_map(&op.shape, "song").expect("map");
+    let maps = HashMap::from([("song.mp3".to_string(), map)]);
+    let joins = crate::music::song_joins(&doc.scenes[0], &maps);
+    joins.iter().flat_map(crate::music::join_defects).collect()
+}
+
+#[test]
+fn fit_music_names_a_payoff_that_check_passes() {
+    // The video ends 9 bars after the drop: the song stops in the middle of a phrase.
+    let (mut doc, mut op) = song_to_fit(30.0, 12.0);
+    let notes = apply_fit_music(&mut doc, &op).unwrap().notes.unwrap();
+    assert_eq!(
+        cut_defects(&doc, &op),
+        [crate::music::JoinDefect::ExitsOffPhrase]
+    );
+    let note = (notes.iter())
+        .find(|note| note.contains("song_join_defect"))
+        .unwrap_or_else(|| panic!("{notes:?}"));
+    let offered = note.split("payoff ").nth(1).expect(note);
+    let offered: f64 = offered.split(' ').next().unwrap().parse().expect(note);
+    op.payoff = Some(offered);
+    let again = apply_fit_music(&mut doc, &op).unwrap().notes;
+    assert_eq!(cut_defects(&doc, &op), []);
+    assert!(!format!("{again:?}").contains("song_join_defect"));
+}
+
+#[test]
+fn fit_music_takes_a_strong_drop_whose_cut_passes() {
+    // The first drop is 2 bars off the song's phrases, so a whole phrase after it ends off them.
+    let (mut doc, mut op) = song_to_fit(20.0, 12.0);
+    op.shape.sections[2].at = 20.0;
+    op.shape.sections[2].bar = Some(10);
+    op.shape.sections[3].weight = Some(2.0);
+    op.shape.marks = vec![8.0, 24.0, 32.0, 48.0, 72.0, 80.0];
+    let receipt = apply_fit_music(&mut doc, &op).unwrap();
+    assert_eq!(cut_defects(&doc, &op), [], "{receipt:?}");
+    assert_eq!(doc.scenes[0].layers[0].media_offset, 52.0, "{receipt:?}");
+    let notes = format!("{:?}", receipt.notes);
+    assert!(notes.contains("drop 64 s"), "{notes}");
+
+    // A drop the agent names is kept, and the note says what check will find.
+    op.drop = Some(20.0);
+    let receipt = apply_fit_music(&mut doc, &op).unwrap();
+    assert_eq!(doc.scenes[0].layers[0].media_offset, 8.0, "{receipt:?}");
+    let notes = format!("{:?}", receipt.notes);
+    assert!(notes.contains("song_join_defect"), "{notes}");
+}
+
+#[test]
+fn turning_peaks_down_never_churns_the_song() {
+    // A song named only by its title and cut in pieces under half the scene, and long loud
+    // sounds over it.
+    let mut scene = create_scene_with_id("mix");
+    scene.duration = 60.0;
+    scene.layers = vec![make_audio_layer(
+        "song",
+        "Night Walk",
+        "song.mp3",
+        0.0,
+        20.0,
+    )];
+    let mut places = Vec::new();
+    for at in [2.0, 6.0, 10.0, 14.0] {
+        let id = format!("sfx-{at}");
+        let sound = make_audio_layer(&id, &format!("Hit {at}"), "hit.wav", at, 2.0);
+        scene.layers.push(sound);
+        let clip = |layer_id: &str, peak: f64| PeakPlayingClip {
+            layer_id: layer_id.into(),
+            name: None,
+            peak_dbfs: Some(peak),
+        };
+        places.push(PeakPlace {
+            at,
+            from: at,
+            to: at + 1.9,
+            factor: 0.632,
+            over_db: 4.0,
+            peak_dbtp: Some(2.7),
+            rest_dbfs: Vec::new(),
+            playing: vec![clip("song", -4.44), clip(&id, -3.0)],
+        });
+    }
+    let song_changed = |plan: &crate::peak_trim::PeakTrimsResult| {
+        (plan.ops.iter()).any(|op| op["layerId"] == "song")
+    };
+    let one = crate::peak_trim::peak_trims(&scene, &places[..1]);
+    let all = crate::peak_trim::peak_trims(&scene, &places);
+    assert!(song_changed(&one), "one dip is fine: {:?}", one.fixed);
+    assert!(!song_changed(&all), "{:?}", all.fixed);
+    // The sounds give way instead, at every place, and the receipt names only them.
+    assert_eq!(all.trimmed.len(), 4, "{all:?}");
+    assert!(!format!("{:?}{:?}", all.fixed, all.trimmed).contains("Night Walk"));
 }

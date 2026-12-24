@@ -153,6 +153,9 @@ fn verb_parser_basic_key_value_positionals_and_json() {
     let parsed = parse_command(&s(&["history", "revert", "T3"])).unwrap();
     assert_eq!(parsed.input, json!({ "action": "revert", "turn": "T3" }));
 
+    let parsed = parse_command(&s(&["history", "undo", "12"])).unwrap();
+    assert_eq!(parsed.input["rev"], json!(12));
+
     let parsed = parse_command(&s(&["history", "restore", "4"])).unwrap();
     assert_eq!(parsed.input, json!({ "action": "restore", "rev": 4 }));
 

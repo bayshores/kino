@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use kino_audio_plan::common::is_music_layer;
+use kino_audio_plan::music::join_defects;
 use kino_audio_plan::song_joins;
 use kino_schema::{Animation, LayerType};
 use serde_json::{Value, json};
@@ -17,28 +18,10 @@ pub fn check_song_join_defect(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<F
     let scene = &view.scene;
     let mut out = Vec::new();
     for join in song_joins(scene, &ctx.music_maps) {
-        if join.kind == "start" || join.left.is_none() {
-            continue;
-        }
-        let mut reasons = Vec::new();
-        if join.left.as_ref().is_some_and(|l| l.sung) {
-            reasons.push("cuts through a sung vocal line");
-        }
-        if join.left.as_ref().is_some_and(|l| l.edge == 0) {
-            reasons.push("exits off-phrase / mid-bar");
-        }
-        if join.right.as_ref().is_some_and(|r| r.edge == 0) {
-            reasons.push("enters off-phrase / mid-bar");
-        }
-        if join.step.is_some_and(|s| s.abs() >= 18) {
-            reasons.push("jarring energy jump");
-        }
-        if join.key_distance.is_some_and(|k| k >= 3) || join.chroma.is_some_and(|c| c < 0.55) {
-            reasons.push("musical key / harmonic clash");
-        }
-        if join.click.risk == "high" {
-            reasons.push("un-faded hard splice click");
-        }
+        let reasons: Vec<String> = join_defects(&join)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
         if reasons.is_empty() {
             continue;
         }
@@ -61,6 +44,18 @@ pub fn check_song_join_defect(view: &CheckView, ctx: &CheckContext<'_>) -> Vec<F
                     layer.name, nr.t, nr.bar
                 )),
             }
+        } else if let Some(left) = join.left.as_ref().filter(|_| join.kind == "out")
+            && let Some(nearest) = left.nearest.as_ref()
+        {
+            // The song ends where the video does: only its place under the video can change.
+            let shift = left.t - nearest.t;
+            FixSpec::hint(format!(
+                "Run fit_music again with its payoff {:.2} s {}: {} then ends on the phrase edge at song {:.2}s. Its note names a payoff that passes.",
+                shift.abs(),
+                if shift < 0.0 { "earlier" } else { "later" },
+                join.layers.join(", "),
+                nearest.t
+            ))
         } else {
             let music_name = join.layers.first().map(String::as_str).unwrap_or("music");
             FixSpec::hint(format!(

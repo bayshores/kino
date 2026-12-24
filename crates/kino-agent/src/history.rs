@@ -285,7 +285,7 @@ async fn handle_list(svc: &AgentService, project_id: &str) -> Result<ToolRespons
     }
 
     lines.push(
-        "Use history {action:\"undo\"} to undo the last turn, or {action:\"restore\", rev} for a snapshot."
+        "Use history {action:\"undo\"} to undo the last turn, {action:\"undo\", rev} for only the edit that made rev, or {action:\"restore\", rev} for a snapshot."
             .to_string(),
     );
 
@@ -315,7 +315,26 @@ async fn handle_undo(
     let state = svc.agent_state().read(project_id).await?;
 
     let turn_req = input.get("turn").and_then(Value::as_str);
+    let rev_req = input
+        .get("rev")
+        .or_else(|| input.get("revision"))
+        .and_then(Value::as_u64);
+    if turn_req.is_some() && rev_req.is_some() {
+        return Err(AgentError::InvalidInput(
+            "Undo takes turn (all of its edits) or rev (only the edit that made it), not both."
+                .to_string(),
+        ));
+    }
+    if let Some(rev) = rev_req
+        && !(2..=entry.revision).contains(&rev)
+    {
+        return Err(AgentError::InvalidInput(format!(
+            "No edit made rev {rev}: rev is 2 to {} here.",
+            entry.revision
+        )));
+    }
     let target_turn = match turn_req {
+        _ if rev_req.is_some() => None,
         Some(tid) => state
             .turns
             .iter()
@@ -330,7 +349,9 @@ async fn handle_undo(
     };
 
     // Fallback when no turn metadata exists yet: step back one revision in store history.
-    let (before_rev, after_rev, turn_id_opt) = if let Some(turn) = target_turn {
+    let (before_rev, after_rev, turn_id_opt) = if let Some(rev) = rev_req {
+        (rev - 1, rev, None)
+    } else if let Some(turn) = target_turn {
         if turn.edits.is_empty() {
             return Err(AgentError::InvalidInput(format!(
                 "Turn {} made no edits.",
@@ -417,7 +438,7 @@ async fn handle_undo(
     let label = turn_id_opt
         .as_deref()
         .map(|id| format!("undid turn {id}"))
-        .unwrap_or_else(|| format!("undid rev {}", entry.revision));
+        .unwrap_or_else(|| format!("undid rev {after_rev}"));
     let text = format!(
         "{label} (restored rev {before_rev} -> now rev {new_rev}, {conflict_count} conflict(s))"
     );
@@ -755,6 +776,35 @@ mod tests {
         let doc = entry.unwrap().unwrap().document;
         let ids: Vec<&str> = doc.scenes[0].layers.iter().map(|l| l.id.as_str()).collect();
         ids.join(" ")
+    }
+
+    #[tokio::test]
+    async fn undo_with_a_rev_takes_back_only_the_edit_that_made_it() {
+        let dir = std::env::temp_dir().join(format!("kino-undo-rev-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let svc = AgentService::open(crate::ServiceConfig::new(&dir)).expect("service");
+        let mut doc = create_document();
+        doc.scenes[0].layers = ["a", "b", "c", "d"]
+            .map(|id| create_layer_with_id(LayerType::Rectangle, id))
+            .to_vec();
+        let made = svc.store().create_project(doc, None).await.unwrap();
+        let id = made.document.id.clone();
+        for layer in ["a", "b", "c"] {
+            delete(&svc, &id, layer).await;
+        }
+        // The edit that took b out made rev 3; the ones before and after it stay.
+        let undo = |rev: u64| json!({ "action": "undo", "project": id, "rev": rev });
+        let undone = history(&svc, undo(3)).await.expect("undo rev 3");
+        assert!(undone.text.contains("undid rev 3"), "{}", undone.text);
+        assert_eq!(layers(&svc, &id).await, "b d");
+        let redo = json!({ "action": "redo", "project": id });
+        history(&svc, redo).await.expect("redo");
+        assert_eq!(layers(&svc, &id).await, "d");
+        for rev in [0, 1, 99] {
+            assert!(history(&svc, undo(rev)).await.is_err(), "rev {rev}");
+        }
+        assert_eq!(layers(&svc, &id).await, "d");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

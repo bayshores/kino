@@ -15,6 +15,7 @@ pub mod keep_line;
 pub mod lip_sync;
 pub mod mix;
 pub mod music;
+pub mod peak_trim;
 pub mod peaks;
 pub mod sequence;
 pub mod sfx;
@@ -73,12 +74,12 @@ pub use mix::{
 };
 pub use music::{
     FitMusicOp, FitMusicPlan, FitMusicReceipt, MusicMap, SongMoveOp, SongMovesReceipt,
-    apply_fit_music, apply_song_move_operation, apply_song_moves, build_music_map, dip_at,
-    fade_length, follow_dip, hits_around, is_move_layer, key_distance, key_of, move_cuts_to_events,
-    music_map_text, payoff_plan, peak_causes, peak_trims, plan_fit_music, plan_song_moves,
-    section_at, snap_to_song, song_ending_plan, song_grid, song_joins, song_layer_for, song_payoff,
-    song_pieces, stretch_drop,
+    apply_fit_music, apply_song_move_operation, apply_song_moves, build_music_map, fade_length,
+    hits_around, is_move_layer, key_distance, key_of, move_cuts_to_events, music_map_text,
+    payoff_plan, plan_fit_music, plan_song_moves, section_at, snap_to_song, song_ending_plan,
+    song_grid, song_joins, song_layer_for, song_payoff, song_pieces, stretch_drop,
 };
+pub use peak_trim::{dip_at, follow_dip, peak_causes, peak_trims};
 pub use sequence::{
     AddSequenceOp, DEFAULT_TRANSITION_SECONDS, MAX_SEQUENCE_PARTS, SequencePlan, SequenceReport,
     TRANSITION_DIRECTIONS, TRANSITIONS, TransitionConfig, TransitionInput, apply_add_sequence,

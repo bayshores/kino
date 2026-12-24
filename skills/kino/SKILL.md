@@ -50,7 +50,7 @@ Build footage-led videos cleanly on the first pass with zero gate-retry loops. E
 | `inspect {targets}` | Exact non-default fields, cues, cuts, or speech spans for up to 10 targets at once. |
 | `render` | Export MP4/GIF/WebM/MOV/PNG/Lottie: `{action:"start", quality:"final", out:"<abs dir>", wait:true}`. |
 | `library` | `inspire` (`RefDna`, shorts, YouTube SFX), `op` (fields), `fonts`, `moves`, `blocks`, `soundtrack`, `footage`, `guide`. |
-| `history` | Turns and revisions; `{action:"revert", turn:"T3"}` undoes one turn cleanly. |
+| `history` | Turns and revisions; `{action:"undo", turn:"T3"}` undoes one turn, `{action:"undo", rev:12}` only the edit that made rev 12. |
 | `notes` | `brief`, `try` (`auto:true` sketches / `kind:"sound"` auditions), `set_plan`, `checkpoint`, `reply`, `ask`, `needs`. |
 | `project` | `create`, `open`, `import` (clips, audio, fonts), `share`, `record` (the screen, or a web page or Mac app kino films by itself), `manage`. |
 

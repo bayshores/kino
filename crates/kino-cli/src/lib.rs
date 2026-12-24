@@ -52,7 +52,7 @@ kino: make motion videos from the command line or an AI agent.
   kino render start quality=final out=~/Movies && kino render wait
   kino library op compose              one operation's fields
   kino notes --help                    one verb's fields (kino <verb> [action] --help)
-  kino history                         turns; kino history revert T3 undoes one
+  kino history                         turns; kino history undo T3 undoes one, undo 12 only the edit of rev 12
   kino notes brief ask=\"30s product launch from my clips\"
   kino project create id=launch name=\"Launch\" duration=30
   kino project import /path/to/clip.mp4   (or path=~/clip.mp4)
