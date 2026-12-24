@@ -52,12 +52,13 @@ for one recording (`notes {action:"needs"}`).
 ## 3. Brief and idea
 
 1. `project {action:"create"}`, then `notes {action:"brief", ask:"<their words>"}`.
-2. Save the README and the facts as sources: `edit {ops:[{op:"source", name:"readme", text:"..."}]}`.
-   Every word and number on screen comes from them.
+2. Save the facts and the README parts you quote as sources, not the whole README (8,000 characters
+   each at most): `edit {ops:[{op:"source", name:"readme", text:"..."}]}`. Every word and number on
+   screen comes from them.
 3. Follow the kino skill from step 2: two references, 12 ideas with the obvious one written down
    first, the 4 kino draws sketched as frames, one built. When YouTube refuses the references twice,
    go on without: `edit {ops:[{op:"waive_check", code:"reference", target:"*", reason:"<why>"}]}`, and
-   say so in the last message.
+   say so in the last message. The order: ideas, song, storyboard, the person's yes, build.
 
 For a repository the obvious film is: a dark screen, a terminal that types the install command,
 three features, the logo with the star count. Use none of it as the idea.
@@ -85,18 +86,20 @@ Two tests before you build:
 `make_sound` is for the sounds of things on screen. Choose the song before you time the film, because
 its beats decide when things happen (the kino skill's soundtrack reference):
 
-1. Search 3 or more styles that suit the project, with a clear beat, and `measure` 4 songs or more.
+1. Search 3 or more styles that suit the project, with a clear beat, and `measure` 4 songs or more,
+   each right after the search that found it: a project keeps 24, and unmeasured ones leave first.
 2. Take a stretch with the beat there from the first second and the drop on the moment the film is
-   about (`fit_music` with `payoff` and `drop`). A marked drop can be a bar or two early: take the
-   time where the level and the bass jump. The song's last hit comes while the name holds, then
+   about (`fit_music` with `payoff` and `drop`). The song's last hit comes while the name holds, then
    rings out: send the edit on `check`'s `ending:` line. A song that stops in the middle of a bar
    sounds like a mistake.
 3. When a person can answer, let them hear 3 different ones (`notes {action:"ask"}` with a
    `{song:"<id>"}` in each option, in the kino skill's stops reference) and build with their pick.
    When nobody can, name the 3 in the last message and say that nobody has listened.
-4. Only a song whose license allows this use, with its credit (`{op:"credit"}`).
+4. Only a song that is public domain, CC0 or CC BY, with its credit (`{op:"credit"}`). Not NC, ND or
+   SA: they forbid selling, cutting it to a picture, or any other license on the video.
 
-No claims the README does not make. No "fastest" or "best" without its number and its source.
+No claims the project's own files do not make. When they give an old install command, show the address
+instead. No "fastest" or "best" without its number and its source.
 When you did not make the project, and the person did not either, put `unofficial` on the last frame.
 
 ## 5. Check and export
