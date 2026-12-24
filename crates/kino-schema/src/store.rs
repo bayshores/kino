@@ -291,9 +291,30 @@ pub fn parse_store_file(input: &str) -> Result<StoreFile, SchemaError> {
     parse_store_value(raw)
 }
 
+/// Checks each project's tree against the limits by itself: many projects are not one large one.
+fn validate_trees(store: &mut Value) -> Result<(), SchemaError> {
+    let projects = match store.get_mut("projects") {
+        Some(list) if list.is_array() => list.take(),
+        _ => return validate_json_tree(store),
+    };
+    validate_json_tree(store)?;
+    for (n, project) in projects.as_array().into_iter().flatten().enumerate() {
+        validate_json_tree(project).map_err(|e| match e {
+            // Which project it is in is the only way to find it.
+            SchemaError::Validation { path, message } => SchemaError::validation(
+                path.replacen("document", &format!("document.projects[{n}]"), 1),
+                message,
+            ),
+            other => other,
+        })?;
+    }
+    store["projects"] = projects;
+    Ok(())
+}
+
 /// Validate and parse a persisted `store.json` value.
 pub fn parse_store_value(mut value: Value) -> Result<StoreFile, SchemaError> {
-    validate_json_tree(&value)?;
+    validate_trees(&mut value)?;
 
     let id_re = Regex::new(r"^[A-Za-z0-9_-]{1,128}$").expect("valid regex");
     let scene_id_re = Regex::new(r"^[A-Za-z0-9._:-]{1,128}$").expect("valid regex");
