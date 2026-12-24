@@ -77,7 +77,7 @@ impl HelperKind {
     pub fn expected_version(self) -> &'static str {
         match self {
             Self::Recorder => "1",
-            Self::Cutout => "10",
+            Self::Cutout => "11",
             Self::Measure => "7",
             Self::Frames => "1",
             Self::Voice => "1",
@@ -666,6 +666,8 @@ pub struct CutoutEnginesInfo {
     pub depth: bool,
     #[serde(default)]
     pub run: bool,
+    #[serde(default)]
+    pub follow: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

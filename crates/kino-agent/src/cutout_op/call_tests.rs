@@ -449,6 +449,24 @@ pub(crate) async fn cut_out_body(ws: &TempWorkspace, svc: &AgentService, clips: 
         "{}",
         picked.text
     );
+    // The cut-out's own name corrects it in place; a piece of a thing needs the model.
+    let corrected = edit(json!([
+        { "op": "cut_out", "layer": "Box", "points": [[42, 50]], "name": "Box picked" }
+    ]))
+    .await;
+    let entry = svc.store().get_project(clips).await.expect("read");
+    let layers = entry.expect("project").document.scenes[0].layers.clone();
+    let named = layers.iter().filter(|l| l.name.starts_with("Box picked"));
+    assert!(corrected.ok && named.count() == 1, "{}", corrected.text);
+    let piece = edit(json!([
+        { "op": "cut_out", "layer": "Box", "points": [{ "point": [40, 50], "part": true }] }
+    ]))
+    .await;
+    assert!(
+        !piece.ok && piece.text.contains("cannot be used now"),
+        "{}",
+        piece.text
+    );
     let nothing = edit(json!([
         { "op": "cut_out", "layer": "Box", "points": [[90, 90]] }
     ]))
@@ -464,7 +482,7 @@ pub(crate) async fn cut_out_body(ws: &TempWorkspace, svc: &AgentService, clips: 
     for (ops, said) in [
         (
             json!({ "points": [[120, 0]] }),
-            "points must be 1 to 8 points",
+            "points must be 1 to 24 spots",
         ),
         (json!({ "exclude": [[5, 5]] }), "exclude goes with points"),
         (

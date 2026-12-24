@@ -1773,6 +1773,9 @@ impl<'a> LookAt<'a> {
         };
         let time = self.moment(scene)?.unwrap_or(sec(middle));
         let file_time = sec(media_frame_state(layer, time).source_time);
+        if !self.input["crop"].is_null() {
+            return self.source_close_up(&clip, layer, time, file_time);
+        }
 
         let evaluated = evaluate_scene(scene, time).unwrap_or_else(|_| scene.clone());
         let at = evaluated
@@ -1839,6 +1842,11 @@ impl<'a> LookAt<'a> {
             file.height.max(result.height),
         )?;
         canvas.draw_rgba(&file, None, 0, 0, file.width, file.height)?;
+        point::percent_grid(
+            &mut canvas,
+            (file.width, file.height),
+            [0.0, 0.0, 100.0, 100.0],
+        );
         let outline: Vec<[f32; 2]> = shown
             .iter()
             .map(|(x, y)| {
@@ -1855,7 +1863,7 @@ impl<'a> LookAt<'a> {
         canvas.draw_tile_badge(&format!("video {time}s"), x, result.height, 1);
 
         let text = format!(
-            "source {name} @{time}s: file {file_time} s of {}\ncrop: x {x0}-{x1}%, y {y0}-{y1}% of the source (dashed); the result is on the right",
+            "source {name} @{time}s: file {file_time} s of {}\ncrop: x {x0}-{x1}%, y {y0}-{y1}% of the source (dashed); the result is on the right. The grid is % of the clip's own picture (points, box); crop:[x, y, w, h] in % shows a part of it large",
             clip.described()
         );
         let extra = json!({
@@ -2178,6 +2186,8 @@ fn numbered(times: &[f64]) -> String {
 fn plural(count: usize, word: &str) -> String {
     format!("{count} {word}{}", if count == 1 { "" } else { "s" })
 }
+
+mod point;
 
 #[cfg(test)]
 mod tests {

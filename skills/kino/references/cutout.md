@@ -3,7 +3,7 @@
 ## Subject cut-out
 
 - `cut_out` finds the subject of a video or image layer on this Mac (Apple Vision; nothing is uploaded) and adds a soundless copy right above it (or above `above`) that stays exactly over it, named `<layer>-<output>` or `name`. Every field, default and receipt field: `library {topic:"rules", name:"cutout"}`.
-- `output`: `"subject"` (default), `"silhouette"` (its shape in `color`), `"outline"` (a path on its edge) `"matte"` (for `create_mask`) or `"background"` (the clip without its subject). `grow` and `feather` widen and soften the shape. `points:[[x,y]]` (% of the clip's own picture, look `mode:"source"`) keeps only the objects under them, `exclude` drops one (people who stand together are picked one by one); the receipt's `picked` `lost`/`weak` spans say where it slipped.
+- `output`: `"subject"` (default), `"silhouette"` (its shape in `color`), `"outline"` (a path on its edge) `"matte"` (for `create_mask`) or `"background"` (the clip without its subject). `grow` and `feather` widen and soften the shape. `points` picks what to cut out: see Point at it.
 - All outputs share one cleaned edge (`refine`, `fillHoles`, `openEdges`; a clip's edge drops still background near it); a frame where Vision lost the subject takes the nearest good shape.
 - Small holes are closed, real openings stay open and scraps of the background are dropped. The receipt says what was `mended` and what `may look wrong`, with seconds and [x, y] in %: look there, then mend it in place: `cut_out {layer:"clip", drop:[{point:[55,71], from:0.8, to:1.4}], keep:[[30,20,10,12]]}` (a point takes the piece or hole there, a box all in it; send every mark again each time).
 - Keep the `"subject"` engine for a silhouette or a dark figure: `"person"` can leave the body half see-through, and the receipt's `note` says so. `cut_out {layer, engine:"person"|"subject"}` on a layer with a cut-out of the other engine replaces it in the same call (same place, ID and name); the receipt's `cutout.replaced` says so.
@@ -17,6 +17,23 @@
 - A subject cut off by the frame reaches the border (openEdges "extend", default) only where it already reaches within 8 px of it at 1080p: a hair tip ending further in stays where it ends. edge "auto" is crisp on video drawn on 2s/3s, else soft: cut_out {layer:"clip", edge:"crisp"}
 - A `cut_out` receipt with no `frames` gives `gaps` {lost: [[from, to]] scene seconds, found: [from, to]} (`found` may be absent): put a move on it with `at:found[0]`, `dur:found[1]-found[0]`.
 - Changing a clip's `mediaSpeed`, `mediaOffset`, `mediaStart` or `mediaDuration` retimes its cut-out copies and their `subjectPath` too: do not delete and remake them.
+
+### Point at it
+
+`points` keeps only what you point at, in % of the clip's own picture (`look {mode:"source", layer:"clip", t:1}` shows the grid; `crop:[40,35,30,20]` shows that part large, for small things). A spot is the whole person or thing under it; `part:true` is only that piece (a shirt, a hand). Several spots are one selection; `exclude` takes away. Look at the result in color, correct it, look again:
+
+```json
+{"op":"cut_out","layer":"clip","points":[[60,46]],"output":"silhouette","color":"#50ff50","name":"pick"}
+{"op":"update_layer","layer":"pick","properties":{"opacity":0.5}}
+```
+
+A hand is missing at 2.4 s and a neighbour's sleeve is in: send every spot again with the new ones and the same `name`, and the correction holds from there, forward and back:
+
+```json
+{"op":"cut_out","layer":"clip","points":[[60,46],{"point":[56,48],"at":2.4,"part":true}],"exclude":[{"point":[52,40],"at":2.4}],"output":"silhouette","color":"#50ff50","name":"pick"}
+```
+
+Then use the same spots for the outputs you need (they are kept, so it is quick). `at` is a second of the file. The receipt's `picked` `lost`/`weak` spans say where to look. The first use fetches 55 MB (macOS 15); without it only whole objects at `time` can be picked.
 
 ### Title behind the subject
 

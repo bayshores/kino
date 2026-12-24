@@ -688,7 +688,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             (
                 "description",
                 JsonNode::s(
-                    "See frames. sheet (default): 12 by shot; from/to. video: watch mp4. review: moments/seams (final needs). frame: at t or times. frames: from/to, every:n, times. motion: graph+trace. audio: the sound as a picture. zoom: layer. strip: anim (every:true). compare: rev. changed: since last. variants. try: sketch clip. source: clips/layer crop. board: storyboard. reference: ref at t. versus: vs refs; from/to runs both. viewer: fresh viewer. critique: P0s block final.",
+                    "See frames. sheet (default): 12 by shot; from/to. video: watch mp4. review: moments/seams (final needs). frame: at t or times. frames: from/to, every:n, times. motion: graph+trace. audio: the sound as a picture. zoom: layer. strip: anim (every:true). compare: rev. changed: since last. variants. try: sketch clip. source: clips/layer; crop:[x,y,w,h]% close. board: storyboard. reference: ref at t. versus: vs refs; from/to runs both. viewer: fresh viewer. critique: P0s block final.",
                 ),
             ),
             (
@@ -1471,16 +1471,16 @@ mod tests {
             report.instructions_chars,
             INSTRUCTIONS_CHAR_LIMIT
         );
-        // Catalog hash after `project` got its mods.
-        assert_eq!(tools_hash(&tools), "e1ffc3f604e8eae3");
+        // Catalog hash after `look` got its crop for pointing.
+        assert_eq!(tools_hash(&tools), "82e3476248e9c623");
         assert!(
             report.definition_tokens <= 5_400,
             "tool list is {} tokens ({} chars), over 5,400 target",
             report.definition_tokens,
             report.definition_chars
         );
-        assert_eq!(report.definition_chars, 10_566);
-        assert_eq!(report.definition_tokens, 5_032);
+        assert_eq!(report.definition_chars, 10_584);
+        assert_eq!(report.definition_tokens, 5_040);
 
         // No em dashes (U+2014) anywhere in instructions or tool definitions.
         assert!(!AGENT_INSTRUCTIONS.contains('\u{2014}'));
