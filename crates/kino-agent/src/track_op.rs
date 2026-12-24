@@ -384,6 +384,7 @@ pub(crate) fn cutout_helper(
         "stabilize" => info.stabilize,
         "person" => info.person,
         "depth" => info.depth,
+        "redraw" => info.run && info.subject,
         _ => info.subject,
     };
     if !able {
@@ -480,7 +481,7 @@ fn parse_boxes(out: &[u8]) -> Result<Vec<TrackedBox>, String> {
         .collect()
 }
 
-fn finished(output: std::process::Output, what: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn finished(output: std::process::Output, what: &str) -> Result<Vec<u8>, String> {
     if output.status.success() {
         return Ok(output.stdout);
     }

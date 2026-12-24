@@ -50,7 +50,7 @@ fn model(data_dir: &Path) -> Option<SiglipModelPaths> {
             .flatten()
     };
     kino_ml::onnx::discover_onnx_dylib(&[data_dir.to_path_buf()])?;
-    let folder = data_dir.join("models").join(PICTURES.folder);
+    let folder = PICTURES.home(data_dir);
     Some(SiglipModelPaths::from_dir(&folder))
         .filter(whole)
         .or_else(|| installed().filter(whole))
@@ -67,20 +67,6 @@ pub(crate) async fn ready(config: &ServiceConfig) -> Result<(), NotYet> {
         return Ok(());
     }
     crate::local_models::ready(&PICTURES, config).await
-}
-
-/// Why the image model did not run, and what helps.
-pub(crate) fn why_not(not_yet: NotYet) -> String {
-    match not_yet {
-        NotYet::Fetching(mb) => format!(
-            "Kino is fetching its image model ({mb} MB, once): send the same call again in a minute."
-        ),
-        NotYet::Off(why) | NotYet::Failed(why) => {
-            let mut letters = why.chars();
-            let first = letters.next().map(|c| c.to_uppercase().to_string());
-            format!("{}{}.", first.unwrap_or_default(), letters.as_str())
-        }
-    }
 }
 
 fn with_model<T>(
@@ -302,7 +288,7 @@ pub(crate) async fn find(
     let data_dir = svc.config().data_dir.clone();
     let words = want.to_string();
     let looked = match ready(svc.config()).await {
-        Err(not_yet) => Err(why_not(not_yet)),
+        Err(not_yet) => Err(not_yet.words("its image model")),
         Ok(()) => tokio::task::spawn_blocking(move || {
             let until = Instant::now() + Duration::from_secs(FIND_SECONDS);
             let looks = look_through(&data_dir, &file, duration, until)?;

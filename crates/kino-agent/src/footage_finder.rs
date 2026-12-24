@@ -2219,14 +2219,13 @@ async fn measure_films(
 
 /// Waits for the image model, which the first scan with words fetches.
 async fn image_model(ask: &ScanAsk, job: &Job) -> Result<(), String> {
-    use crate::film_words::{ready, why_not};
     let last = Instant::now() + MODEL_WAIT;
     loop {
-        match ready(&ask.config).await {
+        match crate::film_words::ready(&ask.config).await {
             Err(NotYet::Fetching(mb)) if !ask.is_over() && Instant::now() < last => {
                 say(job, format!("Fetching the image model ({mb} MB, once)."));
             }
-            answer => return answer.map_err(why_not),
+            answer => return answer.map_err(|why| why.words("its image model")),
         }
     }
 }
