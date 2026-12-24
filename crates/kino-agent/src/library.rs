@@ -31,6 +31,7 @@ use crate::types::{AgentError, CallerContext, ToolResponse};
 use kino_blocks::scene::moves::fields::SHEETS;
 use kino_blocks::scene::moves::sheet_named;
 
+mod effect_words;
 mod find;
 mod guides;
 use guides::{GUIDES, guide_names};

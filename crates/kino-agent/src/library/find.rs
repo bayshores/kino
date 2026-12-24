@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use super::effect_words::{MISSING, Missing, WORDS};
 use super::*;
 
 /// The most matches in one answer, and the most lines of one kind.
@@ -14,8 +15,8 @@ const SHOWN: usize = 200;
 /// Words that say nothing about what is looked for.
 const EMPTY_WORDS: &[&str] = &[
     "a", "an", "and", "add", "at", "by", "can", "do", "for", "from", "get", "how", "i", "in", "is",
-    "it", "kino", "make", "my", "of", "on", "or", "set", "so", "that", "the", "this", "to", "use",
-    "want", "what", "with",
+    "it", "kino", "like", "make", "my", "of", "on", "or", "set", "so", "that", "the", "this", "to",
+    "use", "want", "what", "with",
 ];
 
 /// The layer fields agents look for most: name, a value, and the words they say for it.
@@ -216,10 +217,12 @@ fn entries() -> &'static [Entry] {
             put("moves", &sheet.name, text);
         }
         for effect in effects() {
+            let said = WORDS.iter().find(|(key, _)| *key == effect.key);
+            let said = said.map_or("", |(_, words)| words);
             put(
                 "effects",
                 &effect.key,
-                format!("{}, {}", effect.label, effect.group),
+                format!("{}, {}: {said}", effect.label, effect.group),
             );
         }
         for (id, name, kind) in PRESETS {
@@ -346,13 +349,42 @@ fn part(text: &str, asked: &[String]) -> String {
     format!("{before}{}{after}", pieces[from..to].join(" "))
 }
 
+/// The effect asked for that kino has no ready one of: the one with the longest phrase that is all
+/// asked for. An effect whose name is asked for as it is comes first.
+fn not_made(asked: &[String]) -> Option<&'static Missing> {
+    let held = |phrase: &str| {
+        let phrase = words(phrase);
+        (phrase.iter().all(|word| asked.contains(word))).then_some(phrase.len())
+    };
+    let longest = |one: &Missing| one.words.iter().filter_map(|phrase| held(phrase)).max();
+    let (length, one) = (MISSING.iter().filter_map(|one| Some((longest(one)?, one))))
+        .reduce(|a, b| if b.0 > a.0 { b } else { a })?;
+    // A sound is no effect to see, and an effect that holds more of what is asked is the ready one.
+    let for_sound = ["sound", "sfx", "audio"].map(|word| words(word).remove(0));
+    let holds_all = |entry: &Entry| {
+        let holds = |word| entry.name_words.contains(word) || entry.text_words.contains(word);
+        entry.kind == "effects" && asked.iter().all(holds)
+    };
+    let is_ready = asked.len() > length && entries().iter().any(holds_all);
+    let is_sound = asked.iter().any(|word| for_sound.contains(word));
+    (!is_ready && !is_sound).then_some(one)
+}
+
 /// What a search answers: the best matches by name, each with the part that holds the words.
 pub(super) fn answer(search: &str, kind: Option<&str>) -> ToolResponse {
     let mut asked = words(search);
     asked.retain(|word| !EMPTY_WORDS.contains(&word.as_str()));
     asked.sort();
     asked.dedup();
-    let found = best(&asked, kind);
+    let mut found = best(&asked, kind);
+    let not_made = not_made(&asked).filter(|_| kind.is_none_or(|kind| kind == "effects"));
+    if let Some(one) = not_made {
+        // The closest one leads, then the other ready effects and moves: a guide that holds the
+        // word says nothing of how it looks.
+        let is_closest = |entry: &Entry| (entry.kind, entry.name.as_str()) == one.closest;
+        found.retain(|entry| matches!(entry.kind, "effects" | "moves") && !is_closest(entry));
+        found.splice(0..0, entries().iter().find(|entry| is_closest(entry)));
+    }
     let data: Vec<Value> = (found.iter())
         .map(|entry| {
             let text = part(&entry.text, &asked);
@@ -373,9 +405,16 @@ pub(super) fn answer(search: &str, kind: Option<&str>) -> ToolResponse {
             r#"library {"topic":"topics"}"#
         });
     };
-    let mut text = format!(
+    let mut text = not_made.map_or(String::new(), |one| {
+        let ((_, closest), how) = (one.closest, one.how);
+        format!(
+            "kino has no ready {} yet. Closest is {closest}: {how}.\n",
+            one.name
+        )
+    });
+    text.push_str(&format!(
         "Best matches for \"{search}\" (a field goes in update_layer's properties, a call is sent as it is; read any other: library {{topic, name}}):"
-    );
+    ));
     for one in &data {
         let [topic, name, part] =
             ["topic", "name", "text"].map(|key| one[key].as_str().unwrap_or(""));
@@ -385,7 +424,8 @@ pub(super) fn answer(search: &str, kind: Option<&str>) -> ToolResponse {
         }
     }
     ToolResponse::ok(
-        json!({ "topic": "search", "query": search, "found": data }),
+        json!({ "topic": "search", "query": search, "found": data,
+            "notMade": not_made.map(|one| one.name) }),
         text,
     )
     .with_next(next_call(first))
@@ -453,6 +493,72 @@ mod tests {
             "{}",
             nothing.text
         );
+    }
+
+    #[test]
+    fn plain_words_find_an_effect_or_say_there_is_none() {
+        for (search, wanted) in [
+            ("make it look dreamy", "effects color-look"),
+            ("neon sign", "effects glow"),
+            ("old film", "effects film-burn"),
+            ("censor his face", "effects pixelate"),
+            ("miniature town", "effects focus-band"),
+            ("sunbeams through the trees", "effects light-rays"),
+            ("earthquake", "effects wiggle"),
+            ("ghost trail behind her", "effects echo"),
+            ("it disintegrates", "effects noise-mask"),
+            ("underwater", "effects fluid-warp"),
+            ("green screen", "effects color-remover"),
+            ("lens flare", "effects lens-flare"),
+            ("rain", "effects rain"),
+            ("freeze frame", "field mediaFreeze"),
+            ("water ripple", "effects ripple"),
+            ("burning film", "effects film-burn"),
+            ("explosion sound effect", "guide sound"),
+            ("text wave", "field textAlign"),
+        ] {
+            let found = answer(search, None);
+            let first = found.text.split("\n- ").nth(1).unwrap_or_default();
+            let text = &found.text;
+            assert!(first.starts_with(wanted), "{search}: {text}");
+            assert_eq!(found.data["notMade"], Value::Null, "{search}: {text}");
+        }
+        for (search, name, closest) in [
+            ("the car explodes", "explosion", "moves impact-accent"),
+            ("boom", "explosion", "moves impact-accent"),
+            ("old tape", "VHS tape", "effects rgb-shift"),
+            ("a portal opens behind them", "portal", "effects twirl"),
+            ("flames", "fire", "effects embers"),
+            ("water splash", "water splash", "effects ripple"),
+            ("muzzle flash", "muzzle flash", "moves flash"),
+            ("hologram", "hologram", "effects edge-lines"),
+        ] {
+            let found = answer(search, None);
+            let text = &found.text;
+            assert_eq!(found.data["notMade"], name, "{search}: {text}");
+            assert!(
+                text.starts_with(&format!("kino has no ready {name} yet")),
+                "{text}"
+            );
+            let first = text.split("\n- ").nth(1).unwrap_or_default();
+            assert!(first.starts_with(closest), "{search}: {text}");
+            assert!(!text.contains("- guide") && text.len() < 2_400, "{text}");
+        }
+        // Every effect has its words, and every closest one is there.
+        for effect in effects() {
+            assert!(
+                WORDS.iter().any(|(key, _)| *key == effect.key),
+                "{}",
+                effect.key
+            );
+        }
+        for (key, _) in WORDS {
+            assert!(effects().iter().any(|effect| effect.key == *key), "{key}");
+        }
+        for one in MISSING {
+            let there = |entry: &Entry| (entry.kind, entry.name.as_str()) == one.closest;
+            assert!(entries().iter().any(there), "{}", one.name);
+        }
     }
 
     #[test]
