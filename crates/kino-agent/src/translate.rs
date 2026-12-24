@@ -2178,6 +2178,7 @@ fn translate_one_op(
         }
     }
     speech_aliases(&op_type, &mut obj);
+    crate::layer_words::read(&op_type, &mut obj, fixes);
     if op_type != "add_animation"
         && obj.get("animation").is_some_and(Value::is_string)
         && !obj.contains_key("animationId")

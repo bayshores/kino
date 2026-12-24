@@ -2807,3 +2807,20 @@ pub fn frame_shot(
         backdrop: None,
     })
 }
+
+/// The answer to a layer op that does not say which layer: the ones it can name.
+pub(crate) fn no_layer_named(op_type: &str, layers: &[Layer]) -> OpsError {
+    let names: Vec<String> = (layers.iter().take(12))
+        .map(|layer| format!("\"{}\"", layer.name))
+        .collect();
+    let there = match (names.len(), layers.len()) {
+        (0, _) => "This scene has no layers.".to_string(),
+        (shown, all) if shown < all => {
+            format!("Here: {} and {} more.", names.join(", "), all - shown)
+        }
+        _ => format!("Here: {}.", names.join(", ")),
+    };
+    OpsError::Operation(format!(
+        "{op_type} does not say which layer: add layer:\"<name>\". {there}"
+    ))
+}

@@ -339,6 +339,7 @@ pub async fn dispatch(
     raw_caller: CallerContext,
 ) -> Result<ToolResponse, AgentError> {
     let caller = normalize_caller(&raw_caller);
+    let input = crate::call_target::with_project_ids(svc, verb, input).await?;
     let project_id = match verb {
         ToolVerb::Project => crate::call_target::project_tool_project(svc, &input, &caller),
         _ => crate::call_target::call_project(svc, &input, &caller),

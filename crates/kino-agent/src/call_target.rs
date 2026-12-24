@@ -6,8 +6,8 @@ use kino_store::{AgentCodes, AgentState};
 use serde_json::Value;
 
 use crate::AgentService;
-use crate::refs::{RefKind, RefResolver};
-use crate::types::{AgentError, CallerContext};
+use crate::refs::{RefKind, RefResolver, is_uuid_like};
+use crate::types::{AgentError, CallerContext, ToolVerb};
 
 /// The first of these fields that has words in it.
 fn words<'a>(input: &'a Value, keys: &[&str]) -> Option<&'a str> {
@@ -39,6 +39,14 @@ pub(crate) fn need_project(
     call_project(svc, input, caller).ok_or_else(|| no_project("project"))
 }
 
+fn id_names_project(action: &str, input: &Value) -> bool {
+    match action {
+        "new" | "create" | "settings" | "record" => false,
+        "import" => !crate::project::imports_a_project(input),
+        _ => true,
+    }
+}
+
 /// The project a call of the `project` tool means. That tool names it with `id`, except where
 /// `id` is the name of a project to be made or is not read.
 pub(crate) fn project_tool_project(
@@ -47,11 +55,7 @@ pub(crate) fn project_tool_project(
     caller: &CallerContext,
 ) -> Option<String> {
     let action = words(input, &["action"]).unwrap_or("list");
-    let id_names_it = match action.to_ascii_lowercase().as_str() {
-        "new" | "create" | "settings" | "record" => false,
-        "import" => !crate::project::imports_a_project(input),
-        _ => true,
-    };
+    let id_names_it = id_names_project(&action.to_ascii_lowercase(), input);
     words(input, &["id"])
         .filter(|_| id_names_it)
         .map(str::to_string)
@@ -65,6 +69,67 @@ pub(crate) fn need_project_tool_project(
     caller: &CallerContext,
 ) -> Result<String, AgentError> {
     project_tool_project(svc, input, caller).ok_or_else(|| no_project("id"))
+}
+
+/// The call with each project it names by its name (`project:"Launch film"`) named by its id, so
+/// that a stop, a lock and the tool itself all read the same project. A name that no project has,
+/// or that two have, is refused: never answered with the open project.
+pub(crate) async fn with_project_ids(
+    svc: &AgentService,
+    verb: ToolVerb,
+    mut input: Value,
+) -> Result<Value, AgentError> {
+    let action = words(&input, &["action"]).unwrap_or("list");
+    let action = action.to_ascii_lowercase();
+    let of_project = verb == ToolVerb::Project;
+    let id_field = of_project && id_names_project(&action, &input);
+    // `open` has nothing to rename: a name there says which one.
+    let opens_by_name =
+        of_project && action == "open" && words(&input, &["id", "project", "projectId"]).is_none();
+    let fields = [
+        ("project", "project", true),
+        ("projectId", "projectId", true),
+        // `manage` gives its id to other things too: it says itself what it did not find.
+        ("id", "id", id_field && action != "manage"),
+        ("name", "id", opens_by_name),
+    ];
+    for (field, put, must_exist) in fields {
+        let read = match field {
+            "id" => id_field,
+            "name" => opens_by_name,
+            _ => true,
+        };
+        let Some(said) = words(&input, &[field]).filter(|_| read) else {
+            continue;
+        };
+        if is_uuid_like(said) {
+            continue;
+        }
+        let said = said.to_string();
+        let meant = svc.store().projects_meant(&said).await?;
+        match meant.as_slice() {
+            [id] => input[put] = Value::String(id.clone()),
+            // An id that is not there is answered by the tool, as it always was.
+            [] if !must_exist || (field != "name" && could_be_id(&said)) => {}
+            [] => {
+                return Err(AgentError::NotFound(format!(
+                    "No project is named \"{said}\". project {{\"action\":\"list\"}} shows them all."
+                )));
+            }
+            several => {
+                return Err(AgentError::InvalidInput(format!(
+                    "{} projects are named \"{said}\". Say which by its id: {}.",
+                    several.len(),
+                    several.join(", ")
+                )));
+            }
+        }
+    }
+    Ok(input)
+}
+
+fn could_be_id(said: &str) -> bool {
+    (said.chars()).all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 fn no_project(field: &str) -> AgentError {
@@ -281,5 +346,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_project_can_be_named_by_its_name_and_never_answers_with_another() {
+        let ws = Workspace::new("by-name");
+        let film = ws.project("Launch film").await;
+        let twins = [ws.project("Twin").await, ws.project("twin").await];
+        let open = ws.project("Open one").await;
+        for (verb, input) in [
+            (ToolVerb::Status, json!({ "project": "launch film" })),
+            (
+                ToolVerb::Project,
+                json!({ "action": "open", "id": "Launch film" }),
+            ),
+            (
+                ToolVerb::Project,
+                json!({ "action": "open", "name": "Launch film" }),
+            ),
+        ] {
+            ws.svc.current_project().set(Some(open.clone())).unwrap();
+            let answer = ws.call(verb, input.clone()).await.expect("found");
+            assert!(answer.contains(&film), "{input}: {answer}");
+        }
+        for name in ["Nope", "No such film"] {
+            let input = json!({ "action": "open", "name": name });
+            let refused = ws.call(ToolVerb::Project, input).await;
+            assert!(
+                matches!(&refused, Err(AgentError::NotFound(why)) if why.contains(name)),
+                "{refused:?}"
+            );
+        }
+        let refused = ws
+            .call(ToolVerb::Status, json!({ "project": "Twin" }))
+            .await;
+        assert!(
+            matches!(&refused, Err(AgentError::InvalidInput(why)) if twins.iter().all(|id| why.contains(id))),
+            "{refused:?}"
+        );
+        // A project to be made keeps its own name, whoever else has it.
+        let new = json!({ "action": "create", "name": "Twin" });
+        ws.call(ToolVerb::Project, new).await.expect("a third twin");
     }
 }
