@@ -295,6 +295,63 @@ fn an_input_drawn_finer_is_sharp_close_up_and_the_same_from_afar() {
     assert!(finer * 2 < plain, "{finer} soft pixels, plain {plain}");
 }
 
+/// Cuts its picture to the size it is asked for, as the project's own files are.
+struct CoveredPicture(ExternalRgbaFrame);
+
+impl ExternalLayerSource for CoveredPicture {
+    fn image_frame(
+        &self,
+        _: &str,
+        _: &str,
+        _: f64,
+        width: u32,
+        height: u32,
+    ) -> Option<ExternalRgbaFrame> {
+        crate::fit::cover(&self.0, width, height)
+    }
+}
+
+#[test]
+fn a_picture_past_the_largest_texture_keeps_its_shape() {
+    // 1000x20, blue, with a red strip along its left edge.
+    let row: Vec<u8> = (0..1000)
+        .flat_map(|x| {
+            if x < 20 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        })
+        .collect();
+    let picture = CoveredPicture(ExternalRgbaFrame {
+        width: 1000,
+        height: 20,
+        rgba: std::sync::Arc::new(row.repeat(20)),
+        premultiplied: true,
+        content_hash: 1,
+    });
+    let read = "//! input photo x3\nfn paint(uv: vec2f) -> vec4f { return photo(uv); }";
+    let mut doc = stage(read, &[("photo", "dot")]);
+    let mut photo = create_layer_with_id(LayerType::Image, "dot");
+    photo.src = "/api/media/wide.png".into();
+    [photo.x, photo.y, photo.width, photo.height] = [0.0, 0.0, 5000.0, 100.0];
+    doc.scenes[0].layers[0] = photo;
+    let opts = RenderFrameOptions {
+        width: Some(W),
+        height: Some(H),
+        ..RenderFrameOptions::default()
+    };
+    let mut comp = GpuCompositor::new().expect("a GPU");
+    let frame = comp.render_frame_rgba(&doc, "s", 1.0, &opts, Some(&picture));
+    let frame = frame.expect("draws");
+    // The strip is 100 wide on the layer, also where the card's program reads it three times finer.
+    for (x, y) in [(20, 10), (60, 60)] {
+        let (strip, past) = (at(&frame, x, y), at(&frame, x + 90, y));
+        assert!(near(strip, [255, 0, 0]), "at {x}: {strip:?}");
+        assert!(near(past, [0, 0, 255]), "past {x}: {past:?}");
+    }
+}
+
 #[test]
 fn a_wide_read_of_a_steep_layer_is_even() {
     let mut comp = GpuCompositor::new().expect("a GPU");

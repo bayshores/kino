@@ -29,6 +29,7 @@ This becomes 0.2.3.
 - The app icon picked in Settings stays in the Dock when kino is closed, and Finder and Spotlight show it too (#261).
 - Messages sent while an agent works are never lost, Stop works while Antigravity starts, and Cancel stops only its own video's export.
 - Moving a shot moves its clips with it, and Redo keeps newer work.
+- A picture or clip drawn larger than 4096 pixels on one side keeps its shape. It came out cropped and stretched (#303).
 
 ### Removed
 - Share links that change a video. A share link is for watching or commenting; an edit link made earlier now opens as a comment link. The three routes only edit links used are gone: saving a project, applying ops and uploading media (#249).
