@@ -860,7 +860,7 @@ pub(crate) fn block_on_simple<F: std::future::Future>(fut: F) -> F::Output {
     use std::task::{Context, Poll, Waker};
     let waker = Waker::noop();
     let mut cx = Context::from_waker(waker);
-    let mut pinned = Box::pin(fut);
+    let mut pinned = std::pin::pin!(fut);
     loop {
         match pinned.as_mut().poll(&mut cx) {
             Poll::Ready(out) => return out,

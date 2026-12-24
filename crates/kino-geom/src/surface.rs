@@ -19,7 +19,7 @@ const FARTHEST_EYE: f64 = 1600.0;
 pub fn surface_point(surface: &Surface, u: f64, v: f64) -> Option<(f64, f64)> {
     let [a, b, c, d, e, f, g, h] = *surface;
     let w = g * u + h * v + 1.0;
-    (w > 1e-6).then(|| ((a * u + b * v + c) / w, (d * u + e * v + f) / w))
+    (w > 1e-6).then_some(((a * u + b * v + c) / w, (d * u + e * v + f) / w))
 }
 
 /// How much bigger or smaller the middle of the surface shows than its own pixels.

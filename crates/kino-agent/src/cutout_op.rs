@@ -3691,7 +3691,7 @@ pub(crate) fn still_being_made(message: &str) -> bool {
 /// The answer while the cut-out is still being made (nothing was changed; it goes on).
 fn still_running(name: &str, fraction: f64, seconds: f64) -> String {
     let left = (fraction > 0.02)
-        .then(|| seconds / fraction - seconds)
+        .then_some(seconds / fraction - seconds)
         .filter(|left| *left != 0.0)
         .map(roughly);
     format!(

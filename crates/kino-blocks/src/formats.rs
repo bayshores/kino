@@ -589,13 +589,8 @@ pub fn looks_like_screen_clip(width: f64, height: f64, edges: f64, flat: f64) ->
 
 /// Width of a screen recording in screen points (`points` override, else 3x portrait / 2x landscape).
 pub(crate) fn clip_points(width: f64, height: f64, points: Option<f64>) -> f64 {
-    points.unwrap_or_else(|| {
-        if height > width {
-            width / 3.0
-        } else {
-            width / 2.0
-        }
-    })
+    let scale = if height > width { 3.0 } else { 2.0 };
+    points.unwrap_or(width / scale)
 }
 
 /// Narrowest drawn width at which a screen recording's UI text remains legible in `frame`.
