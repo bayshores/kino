@@ -26,6 +26,7 @@ This becomes 0.2.3.
 - The README, the UI doc and the other docs describe kino as it is now (#268).
 
 ### Fixed
+- The first beat of a bar is found by where the chord and the bass note change, not by the hardest kick. Against a reference beat tracker it agreed on 61% of 84 songs, now on 90% of songs kept out of the tuning (#324). Songs measured before are measured once more.
 - A no to a song or a sound effect counts only in the video where it was said. It used to push that one, and others like it, down in every later video, and two noes closed a whole kind of music for good. A use still counts everywhere (#318).
 - The app icon picked in Settings stays in the Dock when kino is closed, and Finder and Spotlight show it too (#261).
 - A song ended on a hit rings out: the edit `check` gives for the ending adds an echo of that hit, where it used to fade in a quarter of a second (#305).

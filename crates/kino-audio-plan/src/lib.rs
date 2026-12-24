@@ -7,6 +7,7 @@
 
 use thiserror::Error;
 
+mod bar_start;
 pub mod beats;
 pub mod captions;
 pub mod common;

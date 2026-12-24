@@ -645,6 +645,31 @@ fn end_on_hit_ops_rings_a_late_hit_and_holds_the_shot_at_its_seam() {
 // 3. Beats & Music Tests
 // ============================================================================
 
+/// A kick on every beat, the hardest on the third, and a new chord on every first beat.
+#[test]
+fn the_bar_starts_where_the_chord_changes_not_on_the_hardest_kick() {
+    let sr = 22_050.0;
+    let chords = [[261.6, 329.6, 392.0], [220.0, 277.2, 370.0]];
+    let samples: Vec<f32> = (0..(sr * 24.0) as usize)
+        .map(|i| {
+            let t = i as f64 / sr - 0.1;
+            if t < 0.0 {
+                return 0.0;
+            }
+            let (beat, into) = ((t / 0.5) as usize, t % 0.5);
+            let hard = if beat % 4 == 2 { 0.7 } else { 0.4 };
+            let kick = hard * (-into * 30.0).exp() * (2.0 * PI * 60.0 * into).sin();
+            let chord = chords[beat / 4 % 2].map(|hz| (2.0 * PI * hz * t).sin());
+            (kick + 0.05 * chord.iter().sum::<f64>()) as f32
+        })
+        .collect();
+    let analysis = analyze_beats(&samples, sr);
+    let bars = bar_lines(&analysis, &[]).unwrap();
+    assert!((bars.bar - 2.0).abs() < 0.02, "bar of {} s", bars.bar);
+    let off = (bars.lines[3] - 0.1).rem_euclid(2.0);
+    assert!(off < 0.1 || off > 1.9, "bar line {off} s into the bar");
+}
+
 #[test]
 fn beats_analyze_synthetic_120_bpm_click_track_and_bar_grid() {
     let sr = 22_050.0;
@@ -860,6 +885,7 @@ fn music_fit_music_map_keys_song_moves_and_peak_trim() {
         beats: (0..40).map(|i| i as f64 * 0.5).collect(),
         onsets: Vec::new(),
         confidence: 0.9,
+        bar_votes: None,
         note: None,
     };
     let bar_times: Vec<f64> = (0..10).map(|i| i as f64 * 2.0).collect();
@@ -1957,6 +1983,7 @@ fn keep_line_dropout_beat_return_and_gain_lift() {
             beats: (0..20).map(|i| i as f64 * 0.5).collect(),
             onsets: Vec::new(),
             confidence: 0.9,
+            bar_votes: None,
             note: None,
         },
     );

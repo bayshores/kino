@@ -12,6 +12,7 @@ use kino_schema::{Cue, CueBand, CueKind, Document, Layer, LayerType, MAX_CUES, R
 use serde::{Deserialize, Serialize};
 
 use crate::AudioPlanError;
+use crate::bar_start::bar_votes;
 use crate::common::{
     MUSIC_CUE_KINDS, RemoveCuesFilter, layer_enabled, make_cue, median_f64, round2, round3, round4,
     with_cues,
@@ -19,7 +20,7 @@ use crate::common::{
 
 // ---------------------------------------------------------------- Beat detection constants
 
-pub const BEAT_ANALYSIS_VERSION: u32 = 9;
+pub const BEAT_ANALYSIS_VERSION: u32 = 10;
 pub const MIN_BPM: f64 = 60.0;
 pub const MAX_BPM: f64 = 200.0;
 pub const CONFIDENT: f64 = 0.5;
@@ -42,8 +43,8 @@ const DOUBLE: f64 = 0.15;
 const BETWEEN_POWER: f64 = 0.1;
 
 // Song bar constants
-const BEATS_PER_BAR: usize = 4;
-const ONSET_REACH: f64 = 0.035;
+pub(crate) const BEATS_PER_BAR: usize = 4;
+pub(crate) const ONSET_REACH: f64 = 0.035;
 const ONSET_SHARE: f64 = 0.5;
 
 // Beat cue constants
@@ -100,6 +101,10 @@ pub struct BeatAnalysis {
     pub beats: Vec<f64>,
     pub onsets: Vec<Onset>,
     pub confidence: f64,
+    /// How strongly each of the four places in the bar looks like its first beat (`bar_votes`),
+    /// the first beat in `beats` first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bar_votes: Option<[f64; BEATS_PER_BAR]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -1104,6 +1109,7 @@ pub fn analyze_beats_with_range(
         beats: Vec::new(),
         onsets,
         confidence: 0.0,
+        bar_votes: None,
         note: None,
     };
 
@@ -1182,6 +1188,7 @@ pub fn analyze_beats_with_range(
         .alt
         .map(|alt| round2(60.0 / (alt * period / tempo_period)));
     result.period = Some(period);
+    result.bar_votes = bar_votes(samples, sample_rate, &beats, &result.onsets);
     result.beats = beats;
     result.confidence = confidence;
     if confidence < CONFIDENT {
@@ -1202,7 +1209,8 @@ fn nearest_index(times: &[f64], time: f64) -> usize {
     best
 }
 
-/// Vote which beat modulo 4 starts the bar (0..4).
+/// Vote which beat modulo 4 starts the bar (0..4): the song's own votes and its drops. A song too
+/// short for votes goes by its drops and its kicks.
 pub fn downbeat_phase(analysis: &BeatAnalysis, sections: &[SongSection]) -> usize {
     let beats = &analysis.beats;
     if beats.len() < BEATS_PER_BAR {
@@ -1225,6 +1233,18 @@ pub fn downbeat_phase(analysis: &BeatAnalysis, sections: &[SongSection]) -> usiz
         .iter()
         .filter(|o| o.weight.is_some())
         .collect();
+    if let Some(votes) = analysis.bar_votes {
+        let all = drops.iter().sum::<f64>().max(1e-9);
+        let score = |phase: usize| votes[phase] + drops[phase] / all;
+        let better = |best, phase| {
+            if score(phase) > score(best) {
+                phase
+            } else {
+                best
+            }
+        };
+        return (1..BEATS_PER_BAR).fold(0, better);
+    }
     let mut kicks = [0.0_f64; BEATS_PER_BAR];
     let mut cursor = 0usize;
     for (index, &time) in beats.iter().enumerate() {
