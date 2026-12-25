@@ -2,7 +2,7 @@
 //!
 //! Evaluates `kino_anim::build_render_tree`, rasterizes & caches vector/text/media layers via
 //! `RasterCache`, composites all blend modes, masks, 4x4 perspective tilts, reveals, clips,
-//! `backgroundBlur`, `glass`, all 68 effects + 7 presets, 3D LUTs, scene finish/dither/letterbox,
+//! `backgroundBlur`, `glass`, all 71 effects + 7 presets, 3D LUTs, scene finish/dither/letterbox,
 //! and multi-sample shutter blur.
 
 use std::cell::OnceCell;
@@ -29,7 +29,7 @@ use kino_schema::{
 use kino_text::FontRegistry;
 
 use crate::RenderError;
-use crate::effects_gpu::{EffectAuxPlan, EffectUniforms, compile_effect};
+use crate::effects_gpu::{EffectAuxPlan, EffectUniforms, burn, compile_effect};
 use crate::ffmpeg_pipe::{FrameRenderer, RgbaFrameBuffer};
 use crate::gpu_context::{
     AccumUniforms, BgUniforms, BloomUniforms, BlurUniforms, DepthCutUniforms, FinishUniforms,
@@ -352,7 +352,7 @@ pub(crate) struct TargetPool {
     bloom: Option<BloomPyramid>,
 }
 
-fn target_format(color_space: ColorSpace) -> wgpu::TextureFormat {
+pub(crate) fn target_format(color_space: ColorSpace) -> wgpu::TextureFormat {
     match color_space {
         ColorSpace::Srgb => wgpu::TextureFormat::Rgba8Unorm,
         ColorSpace::LinearHdr => wgpu::TextureFormat::Rgba16Float,
@@ -2620,6 +2620,22 @@ fn apply_post_stack(
         compiled.uniforms.meta[3] = is_hdr_flag;
         compiled.uniforms.box_uv = node_uv;
         remap_effect_center_to_canvas(&mut compiled.uniforms, node_uv);
+        if compiled.uniforms.header[0] >= burn::EXPLOSION {
+            let mvp = build_node_box_mvp(node, p.scene_w, p.scene_h, p.camera.as_ref());
+            let side = [node.transform.width, node.transform.height];
+            burn::stand(
+                &mut compiled.uniforms,
+                burn::Place {
+                    mvp: &mvp,
+                    in_3d: p.camera.is_some(),
+                    room: node.transform.room.as_deref(),
+                    side,
+                    scene: [p.scene_w, p.scene_h],
+                    out: [p.out_w, p.out_h],
+                    horizon: burn::horizon(fx),
+                },
+            );
+        }
         match compiled.aux {
             EffectAuxPlan::ParticlesOverlay {
                 rgba,
@@ -2886,16 +2902,34 @@ fn apply_post_stack(
                     .get_or_upload(&p.ctx.device, &p.ctx.queue, "identity")
                     .view
                     .clone();
-                encode_effect_pass(
-                    p.ctx,
-                    enc,
-                    &compiled.uniforms,
-                    &cur.view,
-                    &p.ctx.dummy_2d.view,
-                    &lut_view,
-                    &nxt,
-                    p.color_space,
-                );
+                if compiled.uniforms.header[0] >= burn::EXPLOSION {
+                    // Fire lights the picture under it.
+                    let front = programs::front::draw_front(p, enc, fx)?;
+                    copy_rt(enc, backdrop_dest, &p.pool.alt);
+                    compiled.uniforms.p3[3] = f32::from(u8::from(front.is_some()));
+                    let front = front.as_ref().map_or(&p.ctx.dummy_2d.view, |f| &f.view);
+                    let pictures = [&cur.view, &p.pool.alt.view, &lut_view, front];
+                    let whose = format!("{} {}", node.id, fx.operation_id);
+                    burn::draw(
+                        p.ctx,
+                        enc,
+                        &compiled.uniforms,
+                        &whose,
+                        pictures,
+                        (&nxt, p.color_space),
+                    );
+                } else {
+                    encode_effect_pass(
+                        p.ctx,
+                        enc,
+                        &compiled.uniforms,
+                        &cur.view,
+                        &p.ctx.dummy_2d.view,
+                        &lut_view,
+                        &nxt,
+                        p.color_space,
+                    );
+                }
                 std::mem::swap(&mut cur, &mut nxt);
             }
         }
@@ -3685,7 +3719,7 @@ fn encode_effect_pass(
         occlusion_query_set: None,
         multiview_mask: None,
     });
-    pass.set_pipeline(&ctx.pipes(color_space).effect_pipeline);
+    pass.set_pipeline(ctx.effect_pipe(color_space));
     pass.set_bind_group(0, &bg, &[]);
     pass.draw(0..3, 0..1);
 }

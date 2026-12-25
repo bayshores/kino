@@ -685,6 +685,7 @@ fn motion_path_auto_orient_pin_last_and_inactive_box_styles() {
             [2.0, 210.0, 110.0, 200.0, 200.0, 1.0],
         ],
         surface: None,
+        toward: None,
         camera: None,
         fill: None,
         extra: BTreeMap::new(),
@@ -709,6 +710,26 @@ fn motion_path_auto_orient_pin_last_and_inactive_box_styles() {
     let center = (ev.x + layer.width / 2.0, ev.y + layer.height / 2.0);
     approx(center.0, 310.0, 1e-6);
     approx(center.1, 190.0, 1e-6);
+
+    // From its edge a flat layer is gone. Fire has depth and is still seen, by the place's camera.
+    let pin = layer.pin.as_mut().unwrap();
+    pin.surface = Some(vec![[0.3, 0.0, 300.0, 0.2, 2.0, 200.0, 0.001, 0.0]; 2]);
+    pin.toward = Some(vec![[2.0, 0.0, 0.0]; 2]);
+    let ev = evaluate_layer(&layer, 1.0, &EvalContext::layer_default()).unwrap();
+    assert!(!ev.visible);
+    let burst = create_effect_animation("explosion", &layer, 0.0, 2.0, "boom", &BTreeMap::new());
+    (layer.animations).push(Animation::Effect(burst.unwrap()));
+    let ev = evaluate_layer(&layer, 1.0, &EvalContext::layer_default()).unwrap();
+    assert!(ev.visible);
+    // Its foot is at the offset, half its height lower; a step up is a step up the picture.
+    let room = crate::pinned::room_of(&ev).unwrap();
+    approx(
+        room[7],
+        200.0 + 0.2 * 5.0 + 2.0 * (-5.0 + layer.height / 2.0),
+        1e-6,
+    );
+    approx(room[5], -2.0, 1e-6);
+    approx(room[2], 2.0, 1e-6);
 }
 
 #[test]

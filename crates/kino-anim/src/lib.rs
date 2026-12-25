@@ -8,6 +8,7 @@ pub mod components;
 pub mod easing;
 pub mod effects;
 pub mod evaluate;
+mod pinned;
 pub mod playback;
 pub mod presets;
 pub mod render_tree;

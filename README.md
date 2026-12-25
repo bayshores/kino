@@ -36,7 +36,7 @@ picture from an image generator.
 - **Building blocks.** One `compose` op builds a whole promo from beats and a brand kit: 27
   recipes, 13 transitions, 5 looks, 63 designed moves, a 6x6 slot grid, relative timing, variants
   and templates.
-- **The full engine.** Layers, keyframes and easings, text animations, 68 effects, masks,
+- **The full engine.** Layers, keyframes and easings, text animations, 71 effects, masks,
   components, captions, beat detection, and bulk create from a CSV. Agents can also draw frame by
   frame, write their own GPU effects, and fly a camera through 3D scenes.
 - **Films your site or Mac app.** kino opens a web page, or a Mac app once you allow it, out of your

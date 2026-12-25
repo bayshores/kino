@@ -1,7 +1,8 @@
 # Particles
 
 Overlays made inside kino: embers, sparks, snow, dust, rain, streaks, bokeh, fog and light
-leaks. No stock overlay file is needed. Hand-drawn pen strokes, doodles and hatching: drawing.
+leaks. No stock overlay file is needed. Flames, smoke and blasts: [fire](fire.md). Hand-drawn pen
+strokes, doodles and hatching: drawing.
 
 ## Particles and overlays
 

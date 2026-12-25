@@ -103,7 +103,7 @@ pub(super) const WORDS: &[(&str, &str)] = &[
     ),
     (
         "embers",
-        "glowing bits that rise from a fire, ash, burning, bonfire, sparkles, magic dust, fireflies",
+        "glowing bits that rise from a fire, ash, sparkles, magic dust, fireflies",
     ),
     (
         "sparks",
@@ -123,7 +123,19 @@ pub(super) const WORDS: &[(&str, &str)] = &[
         "bokeh",
         "soft light circles, city lights, dreamy, romantic, blurry lights",
     ),
-    ("fog", "mist, haze, smoke, steam, clouds, spooky, dry ice"),
+    ("fog", "mist, haze, clouds, spooky, dry ice"),
+    (
+        "explosion",
+        "explode, boom, blast, bomb, detonate, blow up, fireball, shell hits, crash",
+    ),
+    (
+        "fire",
+        "flame, burning, on fire, torch, campfire, bonfire, candle, fireplace",
+    ),
+    (
+        "smoke",
+        "smoking, steam, chimney, smoke column, exhaust, burnt out, wreck",
+    ),
     (
         "light-leaks",
         "vintage, warm flare, old film, summer, retro",
@@ -209,32 +221,6 @@ const fn missing(
 }
 
 pub(super) const MISSING: &[Missing] = &[
-    missing(
-        "explosion",
-        &[
-            "explosion",
-            "explode",
-            "boom",
-            "blast",
-            "bomb",
-            "detonate",
-            "blow up",
-        ],
-        ("moves", "impact-accent"),
-        "a flash, a shake and particles on the hit; add effects sparks and fog on layers over it",
-    ),
-    missing(
-        "fire",
-        &["fire", "flame", "burning", "on fire", "torch"],
-        ("effects", "embers"),
-        "embers over the place that burns, with glow; moves energy-aura draws flames around a person",
-    ),
-    missing(
-        "smoke",
-        &["smoke", "smoking", "steam"],
-        ("effects", "fog"),
-        "fog, smaller and darker, with direction 0 so that it rises",
-    ),
     missing(
         "muzzle flash",
         &["muzzle flash", "gunshot", "gun", "gunfire"],
