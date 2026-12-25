@@ -27,6 +27,7 @@ use crate::look::attach_pictures;
 use crate::look_plan::sec;
 use crate::motion_trace::motion_look_text;
 use crate::note::{Note, NoteStatus};
+use crate::realism;
 use crate::refs::{assign_codes, code_of, ref_name};
 use crate::stage_media::StageMedia;
 use crate::stops::StopStatus;
@@ -37,8 +38,6 @@ use crate::viewer::{
     scene_name, sheets_of, signature_ranges, spine_of, style_of, viewer_report, write_packet,
 };
 
-/// Critic rounds a story gets: one, and its P0s are a fix list.
-const CRITIQUE_ROUNDS: usize = 1;
 const CRITIQUE_WAIVER: &str = "critique";
 const CRITIQUE_FRAMES: usize = 9;
 const CRITIQUE_SEAMS: usize = 4;
@@ -575,7 +574,8 @@ pub(crate) fn real_edit(state: &AgentState, doc: &Document) -> bool {
 }
 
 /// The critic round a final render offers once: a
-/// real edit's scene of 10 s or more with no critic round yet, not waived and no open lines.
+/// real edit's scene of 10 s or more, or any scene with something made in its footage, with no
+/// critic round yet, not waived and no open lines.
 pub(crate) fn critique_offered(
     state: &AgentState,
     doc: &Document,
@@ -584,9 +584,9 @@ pub(crate) fn critique_offered(
 ) -> bool {
     !waived(doc, &scene.id)
         && critique_standing(state, doc, scene, revision).is_none()
-        && scene.duration >= CRITIQUE_UNDER
         && critique_of(state, &scene.id).rounds.is_empty()
-        && real_edit(state, doc)
+        && ((scene.duration >= CRITIQUE_UNDER && real_edit(state, doc))
+            || !realism::made(scene, None).is_empty())
 }
 
 /// What the critic pass still asks of a final render (refuseOpenCritique's words), or None: a real
@@ -867,6 +867,39 @@ fn shots_at(scene: &Scene, at: f64) -> Vec<Value> {
 
 // ---- look {mode:"critique"} ------------------------------------------------------------------
 
+/// Keeps `value` of `rev` in the scene's `list` (packets or rounds), at most `most` of them.
+fn keep_in(
+    draft: &mut AgentState,
+    scene_id: &str,
+    list: &str,
+    rev: u64,
+    value: Value,
+    most: usize,
+) {
+    let all = draft
+        .extra
+        .entry("critique".to_string())
+        .or_insert_with(|| json!({}));
+    if !all.is_object() {
+        *all = json!({});
+    }
+    let mut entry = all[scene_id].clone();
+    if !entry.is_object() {
+        entry = json!({});
+    }
+    for name in ["packets", "rounds"] {
+        if !entry[name].is_array() {
+            entry[name] = json!([]);
+        }
+    }
+    let mut kept = entry[list].as_array().cloned().unwrap_or_default();
+    kept.retain(|v| v["rev"] != rev);
+    kept.push(value);
+    let skip = kept.len().saturating_sub(most);
+    entry[list] = json!(kept[skip..]);
+    all[scene_id] = entry;
+}
+
 #[derive(Clone)]
 struct Page {
     times: Vec<f64>,
@@ -892,7 +925,9 @@ pub(crate) async fn look_critique(look: PacketLook<'_>) -> Result<ToolResponse, 
     let name = scene_name(&scene, &codes);
     let field = scene_field(&doc, &name);
     let kept = critique_of(&state, &scene.id);
-    if kept.rounds.len() >= CRITIQUE_ROUNDS && !kept.rounds.iter().any(|r| r["rev"] == rev) {
+    let made = realism::made(&scene, realism::named(input, &kept.packets));
+    let most = realism::rounds(&made);
+    if kept.rounds.len() >= most && !kept.rounds.iter().any(|r| r["rev"] == rev) {
         let open = critique_standing(&state, &doc, &scene, rev);
         let (said, next) = match &open {
             Some(lines) => (
@@ -916,8 +951,8 @@ pub(crate) async fn look_critique(look: PacketLook<'_>) -> Result<ToolResponse, 
             ),
         };
         return Err(AgentError::InvalidInput(format!(
-            "{name} had its critic round ({} a story); another is not asked for. {said} The final render does not wait on them; its receipt lists what is open. Next: {next}",
-            plural(CRITIQUE_ROUNDS, "round")
+            "{name} had its critic rounds ({} a story); another is not asked for. {said} The final render does not wait on them; its receipt lists what is open. Next: {next}",
+            plural(most, "round")
         )));
     }
     let duration = scene.duration;
@@ -1172,13 +1207,13 @@ pub(crate) async fn look_critique(look: PacketLook<'_>) -> Result<ToolResponse, 
 
     let sheet = |n: usize| format!("sheet-{n:02}.jpg");
     let mut packet = vec![format!(
-        "Video {name}, {} s, {}x{}; this packet covers {}-{}s at rev {rev} (critic round {} of {CRITIQUE_ROUNDS}).",
+        "Video {name}, {} s, {}x{}; this packet covers {}-{}s at rev {rev} (critic round {} of {most}).",
         sec(duration),
         scene.width,
         scene.height,
         sec(from),
         sec(to),
-        (kept.rounds.len() + 1).min(CRITIQUE_ROUNDS)
+        (kept.rounds.len() + 1).min(most)
     )];
     packet.extend(direction);
     packet.extend(anchor_lines(&state));
@@ -1303,6 +1338,7 @@ pub(crate) async fn look_critique(look: PacketLook<'_>) -> Result<ToolResponse, 
     } else {
         ""
     };
+    let mut realism_prompt = Value::Null;
     let mut lines = vec![
         format!(
             "critique packet {name} rev {rev}: {} ({}, {}) and packet.txt in {}; page {shown_page} shown{others}",
@@ -1316,54 +1352,48 @@ pub(crate) async fn look_critique(look: PacketLook<'_>) -> Result<ToolResponse, 
         prompt.clone(),
         "---".to_string(),
         format!(
-            "Then record its lines as they came: notes {{action:\"critique\", rev:{rev}, lines:[\"P0 t=...\"]}}. One round: its P0s are a fix list, and the final render does not wait on them."
+            "Then record its lines as they came: notes {{action:\"critique\", rev:{rev}, lines:[\"P0 t=...\"]}}. Its P0s are a fix list, and the final render does not wait on them."
         ),
-        "packet.txt:".to_string(),
     ];
+    if let Some(second) = realism::packet(
+        svc,
+        &doc,
+        &scene,
+        made.clone(),
+        (from, to),
+        &folder.join("shot"),
+    )
+    .await?
+    {
+        lines.push("Something made stands in this footage: start a second fresh subagent with only this prompt. Do not tell it what was added, or that anything was:".to_string());
+        lines.extend(["---".to_string(), second.clone(), "---".to_string()]);
+        lines.push(
+            "Put both critics' lines into the one notes call, the FILMED or ADDED line too."
+                .to_string(),
+        );
+        realism_prompt = json!(second);
+    }
+    lines.push("packet.txt:".to_string());
     lines.extend(shown.iter().take(40).map(ToString::to_string));
     if shown.len() > 40 {
         lines.push(format!("... {} more lines in packet.txt", shown.len() - 40));
     }
     lines.push(format!("image {}", shown_file.display()));
-    let at = now_ms();
-    let scene_id = scene.id.clone();
-    let has_bar = pairs.is_some();
+    let mut made_packet = json!({ "rev": rev, "at": now_ms() });
+    if pairs.is_some() {
+        made_packet["bar"] = json!(true);
+    }
+    if !made.is_empty() {
+        made_packet["made"] = json!(made);
+    }
     svc.agent_state()
         .update(project_id, |draft| {
-            let all = draft
-                .extra
-                .entry("critique".to_string())
-                .or_insert_with(|| json!({}));
-            if !all.is_object() {
-                *all = json!({});
-            }
-            let mut entry = all[&scene_id].clone();
-            if !entry.is_object() {
-                entry = json!({ "packets": [], "rounds": [] });
-            }
-            let mut packets: Vec<Value> = entry["packets"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|p| p["rev"] != rev)
-                .collect();
-            let mut packet = json!({ "rev": rev, "at": at });
-            if has_bar {
-                packet["bar"] = json!(true);
-            }
-            packets.push(packet);
-            let skip = packets.len().saturating_sub(4);
-            entry["packets"] = json!(packets[skip..]);
-            if !entry["rounds"].is_array() {
-                entry["rounds"] = json!([]);
-            }
-            all[&scene_id] = entry;
+            keep_in(draft, &scene.id, "packets", rev, made_packet, 4);
         })
         .await?;
     let mut answer = ToolResponse::ok(
         json!({ "rev": rev, "mode": "critique", "folder": folder, "packet": packet_file, "sheets": sheets,
-            "page": shown_page, "seams": seams.len(), "moments": moments.len(), "prompt": prompt, "path": shown_file }),
+            "page": shown_page, "seams": seams.len(), "moments": moments.len(), "prompt": prompt, "realismPrompt": realism_prompt, "path": shown_file }),
         lines.join("\n"),
     );
     attach_pictures(&mut answer, input)?;
@@ -1412,9 +1442,11 @@ pub(crate) async fn notes_critique(
         )));
     }
     let rounds: Vec<&Value> = kept.rounds.iter().filter(|r| r["rev"] != rev).collect();
-    if rounds.len() >= CRITIQUE_ROUNDS {
+    let made = realism::made(&scene, realism::named(input, &kept.packets));
+    let most = realism::rounds(&made);
+    if rounds.len() >= most {
         return Err(AgentError::InvalidInput(format!(
-            "{name} already had its critic round: its lines are a fix list, and the final render does not wait on them. Next: {FINAL_CALL}"
+            "{name} already had its critic rounds: its lines are a fix list, and the final render does not wait on them. Next: {FINAL_CALL}"
         )));
     }
     let style = style_of(&state);
@@ -1425,12 +1457,8 @@ pub(crate) async fn notes_critique(
         .filter_map(|m| m["tag"].as_str().map(str::to_string))
         .collect();
     let signatures = signature_ranges(&style);
-    let mut parsed = parse_critique(
-        input.get("lines").unwrap_or(&Value::Null),
-        scene.duration,
-        &moves,
-        &signatures,
-    )?;
+    let (given, said) = realism::verdict(input.get("lines").unwrap_or(&Value::Null));
+    let mut parsed = parse_critique(&given, scene.duration, &moves, &signatures)?;
     // Each line keeps the shots on screen at its time in the packet's cut (staleReason).
     let packet_doc = if rev == entry.revision {
         Some((*doc).clone())
@@ -1472,7 +1500,10 @@ pub(crate) async fn notes_critique(
         )));
     }
     let spine = critique_spine(&state);
-    let round = json!({ "rev": rev, "lines": parsed, "at": now_ms(), "direction": direction_key(&spine), "spine": spine });
+    let mut round = json!({ "rev": rev, "lines": parsed, "at": now_ms(), "direction": direction_key(&spine), "spine": spine });
+    if let Some((filmed, why)) = &said {
+        round["filmed"] = json!({ "yes": filmed, "why": why });
+    }
     let count = |level: &str| parsed.iter().filter(|l| l["level"] == level).count();
     let p0: Vec<&Value> = parsed.iter().filter(|l| blocks_render(l)).collect();
     let viewer = match input.get("report").filter(|r| r.is_string()) {
@@ -1498,13 +1529,13 @@ pub(crate) async fn notes_critique(
         String::new()
     };
     let head = format!(
-        "critique round {number} of {CRITIQUE_ROUNDS} saved for {name} rev {rev}: P0 {} · P1 {} · P2 {}{ups}",
+        "critique round {number} of {most} saved for {name} rev {rev}: P0 {} · P1 {} · P2 {}{ups}",
         count("P0"),
         count("P1"),
         count("P2")
     );
-    let after = if number >= CRITIQUE_ROUNDS {
-        "That was the critic round. Make the changes you agree with (P1 too when cheap), keeping what each says stays; then render final: it does not wait on these lines, and its receipt lists the ones still open."
+    let after = if number >= most {
+        "That was the last critic round. Make the changes you agree with (P1 too when cheap), keeping what each says stays; then render final: it does not wait on these lines, and its receipt lists the ones still open."
     } else {
         "Make each P0's exact change (P1 too when cheap), keeping what it says stays; then look {mode:\"critique\"} for a fresh critic to re-read."
     };
@@ -1549,7 +1580,7 @@ pub(crate) async fn notes_critique(
     let raise = if up_lines.is_empty() {
         format!(
             "\nNo UP lines: the critic skipped the elevation pass{}.",
-            if number < CRITIQUE_ROUNDS {
+            if number < most {
                 "; ask it for UP lines next round"
             } else {
                 ""
@@ -1601,8 +1632,14 @@ pub(crate) async fn notes_critique(
             listed.join("\n")
         )
     };
+    let real = if made.is_empty() && said.is_none() {
+        String::new()
+    } else {
+        let left = most.saturating_sub(number);
+        realism::compared(rounds.last().copied(), p0.len(), said.as_ref(), left)
+    };
     let text = format!(
-        "{body}{raise}{asked}{}",
+        "{body}{real}{raise}{asked}{}",
         viewer
             .as_ref()
             .map(|v| format!("\n{}", v.text))
@@ -1627,30 +1664,9 @@ pub(crate) async fn notes_critique(
         data["viewer"] = v.data;
         v.entry
     });
-    let scene_id = scene.id.clone();
     svc.agent_state()
         .update(project_id, |draft| {
-            let all = draft
-                .extra
-                .entry("critique".to_string())
-                .or_insert_with(|| json!({}));
-            if !all.is_object() {
-                *all = json!({});
-            }
-            let mut entry = all[&scene_id].clone();
-            if !entry.is_object() {
-                entry = json!({ "packets": [], "rounds": [] });
-            }
-            let mut kept: Vec<Value> = entry["rounds"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|r| r["rev"] != rev)
-                .collect();
-            kept.push(round);
-            entry["rounds"] = json!(kept);
-            all[&scene_id] = entry;
+            keep_in(draft, &scene.id, "rounds", rev, round, usize::MAX);
             if let Some(viewer) = viewer_entry {
                 keep_viewer(draft, viewer);
             }
@@ -1706,6 +1722,21 @@ mod tests {
         let mut state = AgentState::default();
         let codes = assign_codes(&state.codes, &doc, &Default::default());
         let name = crate::refs::ref_name(&scene.id, &codes);
+        // A short scene is offered the critic by itself once something burns in its footage.
+        let mut short = doc.clone();
+        short.scenes[0].duration = 4.0;
+        (
+            short.scenes[0].layers[0].width,
+            short.scenes[0].layers[0].height,
+        ) = (scene.width, scene.height);
+        assert!(!critique_offered(&state, &short, &short.scenes[0], 4));
+        let mut fire = kino_schema::create_layer_with_id(LayerType::Rectangle, "fire");
+        let burns = json!({ "kind": "effect", "id": "f", "name": "Fire", "effect": "fire", "start": 0.0,
+                            "duration": 4.0, "easing": "linear", "to": {} });
+        fire.animations
+            .push(serde_json::from_value(burns).expect("fire"));
+        short.scenes[0].layers.push(fire);
+        assert!(critique_offered(&state, &short, &short.scenes[0], 4));
         let viewer =
             crate::viewer::viewer_open(&state, &doc, &scene, 4, &codes, Vec::new, || false)
                 .expect("viewer");

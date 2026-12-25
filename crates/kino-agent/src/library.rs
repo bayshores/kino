@@ -82,6 +82,7 @@ const DRAWN_PLACES_MD: &str = include_str!("../../../skills/kino/references/draw
 const MODELS_MD: &str = include_str!("../../../skills/kino/references/models.md");
 const POSE_MD: &str = include_str!("../../../skills/kino/references/pose.md");
 const INSIDE_A_SHOT_MD: &str = include_str!("../../../skills/kino/references/inside-a-shot.md");
+pub(crate) const REALISM_MD: &str = include_str!("../../../skills/kino/references/realism.md");
 const SOUND_CODE_MD: &str = include_str!("../../../skills/kino/references/sound-code.md");
 
 const GUIDE_MAX_CHARS: usize = 6_000;
@@ -1769,6 +1770,11 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
             POSE_MD.trim_end().to_string(),
             "edit {\"ops\":[{\"op\":\"pose\",\"layer\":\"<figure>\",\"pins\":{\"head\":[50,12]},\"to\":{\"head\":{\"turn\":-15}}}]}",
         ),
+        "realism" | "real" => (
+            "realism",
+            REALISM_MD.trim_end().to_string(),
+            "look {\"mode\":\"critique\"}",
+        ),
         "inside-a-shot" | "depth" => (
             "inside-a-shot",
             INSIDE_A_SHOT_MD.trim_end().to_string(),
@@ -1802,7 +1808,7 @@ fn topic_guide(name: Option<&str>) -> Result<ToolResponse, AgentError> {
         json!({
             "topic": "guide",
             "name": canonical,
-            "available": ["programs", "programs-3d", "programs-more", "programs-examples", "sound-code", "data-lists", "inside-a-shot", "places", "bent-time", "drawn-places", "models", "pose", "direction", "framing", "recording", "lip-sync"],
+            "available": ["programs", "programs-3d", "programs-more", "programs-examples", "sound-code", "data-lists", "inside-a-shot", "realism", "places", "bent-time", "drawn-places", "models", "pose", "direction", "framing", "recording", "lip-sync"],
             "references": guide_names(),
             "text": text,
         }),

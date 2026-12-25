@@ -215,3 +215,4 @@ The historical editor-era audit (93 rows: 66 PASS, 16 PARTIAL, 11 UI/NATIVE; ful
 - **Paste and the app's look**: PARTIAL. Files and pictures from the clipboard join a new video or
   go to the agent with the note, by name and address (`shell_paste`, `live_bridge` tests);
   `headless_render` draws every screen in both themes. A paste from Finder is not tested.
+- **A critic for made things in footage**: Verified. `look {mode:"critique"}` over footage with fire, smoke, an explosion or layers named in `made` writes a second packet of close-ups for a second fresh critic, who is not told that anything was added and says FILMED or ADDED first; up to three rounds, each compared with the last (`realism` tests). Guide: `library {topic:"guide", name:"realism"}`.
