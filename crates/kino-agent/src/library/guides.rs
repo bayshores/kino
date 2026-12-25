@@ -22,6 +22,7 @@ pub(super) const GUIDES: &[(&str, &str)] = guides![
     "dashboard",
     "drawing",
     "edits",
+    "fire",
     "footage",
     "ideas",
     "inspire",

@@ -25,8 +25,18 @@ use crate::types::{CheckContext, Rect, ReferenceSpec, ViewEffect};
 /// An item at this opacity or more is shown.
 const SHOWN: f32 = 0.5;
 /// The particle looks but light leaks.
-const PARTICLES: [&str; 8] = [
-    "embers", "sparks", "snow", "dust", "rain", "streaks", "bokeh", "fog",
+const PARTICLES: [&str; 11] = [
+    "embers",
+    "sparks",
+    "snow",
+    "dust",
+    "rain",
+    "streaks",
+    "bokeh",
+    "fog",
+    "explosion",
+    "fire",
+    "smoke",
 ];
 const SUBTITLE_ROLES: [&str; 2] = ["caption", "speech"];
 /// The frame is read on a grid of cells; a layer covers the cells whose centers it holds (48 by

@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Instant;
 
+pub(super) mod front;
 mod rock;
 
 use kino_anim::ProgramCall;

@@ -2230,6 +2230,7 @@ pub fn add_layer_animation_with_context(
         if let Some(d) = dur_opt {
             eff.duration = d;
         }
+        eff.inputs = crate::programs::inputs(op, scene)?;
         Animation::Effect(eff)
     } else {
         let preset_id = op

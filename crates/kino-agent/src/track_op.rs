@@ -166,6 +166,7 @@ fn pin_of(track: &SceneTrack, offset: [f64; 2], scale: bool, fill: Option<[f64; 
         scale,
         base,
         path: hold_low_frames(&track.samples),
+        toward: None,
         surface: (track.surface.as_ref()).map(|rows| hold_low_rows(&track.samples, rows)),
         camera: None,
         fill,

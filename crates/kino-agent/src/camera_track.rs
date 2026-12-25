@@ -411,6 +411,15 @@ pub(crate) fn pin_in_room(
         }
         [u[0], v[0], m[0], u[1], v[1], m[1], u[2], v[2]].map(|n| short(n / m[2]))
     };
+    let nearer = |row: &CameraRow| -> V3 {
+        let far = middle(row)[2];
+        let way = turned(row, toward);
+        if far <= 1e-6 {
+            [0.0; 3]
+        } else {
+            way.map(|n| short(n / far))
+        }
+    };
     let camera = |row: &CameraRow| -> CameraRow {
         let (x, y, z, m) = (
             turned(row, right),
@@ -432,6 +441,7 @@ pub(crate) fn pin_in_room(
         base: None,
         path: track.samples.clone(),
         surface: (!script).then(|| room.rows.iter().map(surface).collect()),
+        toward: (!script && !place.lies).then(|| room.rows.iter().map(nearer).collect()),
         camera: script.then(|| room.rows.iter().map(camera).collect()),
         fill: None,
         extra: extra.map(|(k, v)| (k.to_string(), v)).into(),

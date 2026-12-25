@@ -1,4 +1,4 @@
-//! Parametric GPU effect dispatch covering ALL 68 catalog effects + 7 effect presets, plus
+//! Parametric GPU effect dispatch covering ALL 71 catalog effects + 7 effect presets, plus
 //! deterministic particle rendering (`embers`, `sparks`, `snow`, `dust`, `rain`, `streaks`,
 //! `bokeh`, `fog`, `light-leaks`) and `field` expression grid evaluation.
 
@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::lut::build_curves_lut_256;
 
+pub(crate) mod burn;
 mod particles;
 pub use particles::*;
 
@@ -97,8 +98,8 @@ pub struct CompiledEffectPass {
     pub aux: EffectAuxPlan,
 }
 
-/// Lists all 68 catalog effect keys and 7 effect preset IDs supported by this module.
-pub const ALL_SUPPORTED_EFFECT_KEYS: [&str; 68] = [
+/// Lists all 71 catalog effect keys and 7 effect preset IDs supported by this module.
+pub const ALL_SUPPORTED_EFFECT_KEYS: [&str; 71] = [
     "bulge",
     "displacement",
     "fluid-warp",
@@ -145,6 +146,9 @@ pub const ALL_SUPPORTED_EFFECT_KEYS: [&str; 68] = [
     "streaks",
     "bokeh",
     "fog",
+    "explosion",
+    "fire",
+    "smoke",
     "light-leaks",
     "curves",
     "lut",
@@ -1190,6 +1194,7 @@ pub fn compile_effect(fx: &EvaluatedEffect, width: u32, height: u32) -> Compiled
             u.c0 = color4(p, "color", "#D9DFE6");
             u.c1 = color4(p, "color2", "#B4BECA");
         }
+        "explosion" | "fire" | "smoke" => burn::settings(&mut u, fx),
         "bokeh" => {
             u.header[0] = 92.0;
             u.p0 = [

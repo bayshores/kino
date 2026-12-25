@@ -3375,6 +3375,30 @@ fn waive_check_allows_specific_layer_targets_and_caps_wildcard_waivers() {
 }
 
 #[test]
+fn a_blast_is_told_what_stands_in_front_of_it() {
+    let mut doc = doc_with_scene("s1");
+    doc.scenes[0].layers = vec![
+        rect_layer("a", "Blast", 0.0, 0.0, 200.0, 100.0),
+        rect_layer("b", "Things", 300.0, 0.0, 200.0, 100.0),
+    ];
+    let ctx = OperationContext::default();
+    let run = |doc: &Document, op: Value| apply_operations(doc, &[op], &ctx);
+    let add = |inputs: Value| json!({"type": "add_animation", "sceneId": "s1", "layerId": "a", "id": "x", "effect": "explosion", "inputs": inputs});
+    let front = |doc: &Document| match &doc.scenes[0].layers[0].animations[0] {
+        kino_schema::Animation::Effect(e) => e.inputs.get("front").cloned(),
+        other => panic!("{other:?}"),
+    };
+    let made = run(&doc, add(json!({"front": "Things"}))).expect("added");
+    assert_eq!(front(&made.document).as_deref(), Some("b"));
+    let open = json!({"type": "update_animation", "sceneId": "s1", "layerId": "a", "animationId": "x", "properties": {"inputs": {"front": null}}});
+    let open = run(&made.document, open).expect("changed");
+    assert_eq!(front(&open.document), None);
+    for wrong in [json!({"front": "Nobody"}), json!({"behind": "Things"})] {
+        assert!(run(&doc, add(wrong.clone())).is_err(), "{wrong}");
+    }
+}
+
+#[test]
 fn a_program_is_added_changed_copied_and_checked() {
     let mut doc = doc_with_scene("s1");
     doc.scenes[0].layers = vec![

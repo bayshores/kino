@@ -99,6 +99,11 @@ pub struct RenderTransform {
     pub has_tilt: bool,
     pub tilt_state: Option<TiltState>,
     pub tilt_matrix: Option<Mat4>,
+    /// For a layer that stands in a filmed place, how that camera sees places counted from the
+    /// middle of its bottom edge (x right, y up, z to the viewer, in its own pixels): three rows of
+    /// four, that give scene pixels times the distance, and the distance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<Box<[f64; 12]>>,
 }
 
 /// Evaluated reveal/wipe geometry attached to a `RenderNode`.
@@ -1618,6 +1623,7 @@ fn build_node(
         has_tilt: tilted,
         tilt_state: tilted.then_some(tilt),
         tilt_matrix,
+        room: crate::pinned::room_of(&state).map(Box::new),
     };
 
     let effects = if opts.design {
@@ -1982,6 +1988,7 @@ fn build_shown(
                     has_tilt: false,
                     tilt_state: None,
                     tilt_matrix: None,
+                    room: None,
                 },
                 fill: Paint::Solid("#000000".to_string()),
                 fill_enabled: false,

@@ -287,6 +287,7 @@ fn best(asked: &[String], kind: Option<&str>) -> Vec<&'static Entry> {
             met[at] += name.max(text);
         }
     }
+    let for_sound = is_for_sound(asked);
     for (at, entry) in all.iter().enumerate() {
         // Holding more of the words counts. What can be used at once comes before
         // a guide to read, and a rule is what `check` looks at, not a way to do it.
@@ -295,6 +296,7 @@ fn best(asked: &[String], kind: Option<&str>) -> Vec<&'static Entry> {
             "field" | "call" => 1.5,
             "rules" if kind.is_none() => 0.4,
             "guide" => 0.6,
+            "effects" | "moves" if for_sound => 0.3,
             _ => 1.0,
         };
     }
@@ -349,6 +351,12 @@ fn part(text: &str, asked: &[String]) -> String {
     format!("{before}{}{after}", pieces[from..to].join(" "))
 }
 
+/// Whether the words ask for something to hear: no effect to see is the answer then.
+fn is_for_sound(asked: &[String]) -> bool {
+    let heard = ["sound", "sfx", "audio"].map(|word| words(word).remove(0));
+    asked.iter().any(|word| heard.contains(word))
+}
+
 /// The effect asked for that kino has no ready one of: the one with the longest phrase that is all
 /// asked for. An effect whose name is asked for as it is comes first.
 fn not_made(asked: &[String]) -> Option<&'static Missing> {
@@ -359,15 +367,13 @@ fn not_made(asked: &[String]) -> Option<&'static Missing> {
     let longest = |one: &Missing| one.words.iter().filter_map(|phrase| held(phrase)).max();
     let (length, one) = (MISSING.iter().filter_map(|one| Some((longest(one)?, one))))
         .reduce(|a, b| if b.0 > a.0 { b } else { a })?;
-    // A sound is no effect to see, and an effect that holds more of what is asked is the ready one.
-    let for_sound = ["sound", "sfx", "audio"].map(|word| words(word).remove(0));
+    // An effect that holds more of what is asked is the ready one.
     let holds_all = |entry: &Entry| {
         let holds = |word| entry.name_words.contains(word) || entry.text_words.contains(word);
         entry.kind == "effects" && asked.iter().all(holds)
     };
     let is_ready = asked.len() > length && entries().iter().any(holds_all);
-    let is_sound = asked.iter().any(|word| for_sound.contains(word));
-    (!is_ready && !is_sound).then_some(one)
+    (!is_ready && !is_for_sound(asked)).then_some(one)
 }
 
 /// What a search answers: the best matches by name, each with the part that holds the words.
@@ -511,6 +517,10 @@ mod tests {
             ("green screen", "effects color-remover"),
             ("lens flare", "effects lens-flare"),
             ("rain", "effects rain"),
+            ("the car explodes", "effects explosion"),
+            ("boom", "effects explosion"),
+            ("flames", "effects fire"),
+            ("smoke from the chimney", "effects smoke"),
             ("freeze frame", "field mediaFreeze"),
             ("water ripple", "effects ripple"),
             ("burning film", "effects film-burn"),
@@ -524,11 +534,8 @@ mod tests {
             assert_eq!(found.data["notMade"], Value::Null, "{search}: {text}");
         }
         for (search, name, closest) in [
-            ("the car explodes", "explosion", "moves impact-accent"),
-            ("boom", "explosion", "moves impact-accent"),
             ("old tape", "VHS tape", "effects rgb-shift"),
             ("a portal opens behind them", "portal", "effects twirl"),
-            ("flames", "fire", "effects embers"),
             ("water splash", "water splash", "effects ripple"),
             ("muzzle flash", "muzzle flash", "moves flash"),
             ("hologram", "hologram", "effects edge-lines"),

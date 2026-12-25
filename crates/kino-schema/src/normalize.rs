@@ -1737,13 +1737,31 @@ fn normalize_code_pieces(doc: &mut Map<String, Value>) -> Result<(), SchemaError
     Ok(())
 }
 
-/// A `program` effect carries its GPU code and the layers it reads; no other effect does.
+/// A `program` effect carries its GPU code and the layers it reads; of the others only fire, smoke
+/// and explosions name one: `front`, what stands in front of them.
 fn normalize_program(
     anim: &mut Map<String, Value>,
-    is_program: bool,
+    effect: &str,
     path: &str,
 ) -> Result<(), SchemaError> {
-    if !is_program {
+    if matches!(effect, "fire" | "smoke" | "explosion")
+        && let Some(Value::Object(inputs)) = anim.get("inputs")
+    {
+        for (name, layer) in inputs {
+            if name != "front" {
+                return Err(SchemaError::validation(
+                    format!("{path}.inputs.{name}"),
+                    "fire, smoke and explosions read only \"front\": the layer in front of them",
+                ));
+            }
+            require_string(Some(layer), &format!("{path}.inputs.front"), 128)?;
+        }
+        for field in ["code", "data", "models"] {
+            anim.remove(field);
+        }
+        return Ok(());
+    }
+    if effect != "program" {
         for field in ["code", "inputs", "data", "models"] {
             if anim.get(field).is_some_and(|v| !v.is_null()) {
                 return Err(SchemaError::validation(
@@ -2139,7 +2157,7 @@ fn normalize_animation_value(
                     format!("start plus duration cannot exceed {MAX_TIME} seconds"),
                 ));
             }
-            normalize_program(anim, effect_key == "program", path)?;
+            normalize_program(anim, &effect_key, path)?;
             let spec = effect_catalog().get(effect_key.as_str());
             let default_easing = spec.map_or("linear", |s| s.easing.as_str());
             if !anim.contains_key("easing") || anim.get("easing").is_some_and(Value::is_null) {

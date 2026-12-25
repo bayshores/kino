@@ -1,4 +1,4 @@
-//! Effect catalog (all 68 effects), typed parameter schemas, effect animation evaluation,
+//! Effect catalog (all 71 effects), typed parameter schemas, effect animation evaluation,
 //! and the 7 effect presets.
 
 use kino_schema::color::hex_rgba;
@@ -107,7 +107,7 @@ pub struct EffectParamSchema {
     pub inputs: Vec<String>,
 }
 
-/// One of the 68 catalog effect definitions.
+/// One of the 71 catalog effect definitions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EffectDefinition {
@@ -150,7 +150,7 @@ fn catalog() -> &'static CatalogStore {
     })
 }
 
-/// Returns all 68 effect definitions in catalog order.
+/// Returns all 71 effect definitions in catalog order.
 pub fn effects() -> &'static [EffectDefinition] {
     &catalog().effects
 }
@@ -417,7 +417,7 @@ fn normalize_curve_value(value: &Value, path: &str) -> Result<Value, AnimError> 
     Ok(Value::Array(out))
 }
 
-/// Validates and normalizes effect parameter values against the 68-effect catalog schema.
+/// Validates and normalizes effect parameter values against the 71-effect catalog schema.
 pub fn normalize_effect_parameters(
     key: &str,
     given: &BTreeMap<String, Value>,
@@ -733,6 +733,12 @@ fn sample_effect(
                 parameters.insert(field.name.clone(), json!(next));
             }
         }
+    }
+    // What stands in front of a fire: a layer the renderer draws for it.
+    if operation.code.is_none()
+        && let Some(front) = operation.inputs.get("front")
+    {
+        parameters.insert("front".to_string(), json!(front));
     }
     EvaluatedEffect {
         operation_id: operation.id.clone(),
@@ -1337,7 +1343,7 @@ mod tests {
 
     #[test]
     fn catalog_contains_all_68_effects_and_7_presets() {
-        assert_eq!(effects().len(), 68);
+        assert_eq!(effects().len(), 71);
         assert_eq!(effect_presets().len(), 7);
         assert!(effect_definition("bulge").is_ok());
         assert!(effect_definition("mosaic").is_ok());

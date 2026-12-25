@@ -30,7 +30,10 @@ fn settings(op: &Map<String, Value>) -> BTreeMap<String, Value> {
 }
 
 /// The layer ids a program's inputs name, given as ids or names.
-fn inputs(op: &Map<String, Value>, scene: &Scene) -> Result<BTreeMap<String, String>, OpsError> {
+pub(crate) fn inputs(
+    op: &Map<String, Value>,
+    scene: &Scene,
+) -> Result<BTreeMap<String, String>, OpsError> {
     let Some(given) = op.get("inputs").filter(|v| !v.is_null()) else {
         return Ok(BTreeMap::new());
     };
@@ -369,15 +372,15 @@ pub(crate) fn patch(
     patch.remove("parameters");
     patch.remove("params");
     let anim = |e: kino_anim::AnimError| problem(e.to_string());
-    if effect.effect == PROGRAM_EFFECT {
-        if let Some(named) = patch.remove("inputs") {
-            for (name, layer) in named.as_object().into_iter().flatten() {
-                match layer.as_str() {
-                    Some(id) => effect.inputs.insert(name.clone(), id.to_string()),
-                    None => effect.inputs.remove(name),
-                };
-            }
+    if let Some(named) = patch.remove("inputs") {
+        for (name, layer) in named.as_object().into_iter().flatten() {
+            match layer.as_str() {
+                Some(id) => effect.inputs.insert(name.clone(), id.to_string()),
+                None => effect.inputs.remove(name),
+            };
         }
+    }
+    if effect.effect == PROGRAM_EFFECT {
         if let Some(files) = patch.remove("models") {
             for (name, file) in files.as_object().into_iter().flatten() {
                 if file.is_null() {

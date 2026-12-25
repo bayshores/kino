@@ -15,6 +15,7 @@ pub mod ffmpeg_pipe;
 pub mod fit;
 mod flow_gpu;
 mod fluid_gpu;
+pub mod gas_gpu;
 pub mod gif_codec;
 pub mod gpu_context;
 mod ground_gpu;
