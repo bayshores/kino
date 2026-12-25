@@ -22,7 +22,7 @@ real ones: [blind-row](blind-row.md).)
    Any other P0 is on the fix list: make the changes you agree with. The final render does not wait on it; its receipt lists open P0s and drops one about a deleted shot.
    A fix-list line that moves, trims or cuts the shot the ask points to ends `changes the shot the
    ask points to ("<word>")`: a label, not a gate. Weigh it, then make or skip it.
-5. One round a scene per story. A line that would cut a designed moment still goes to the person: `notes {action:"checkpoint", id:"critique"}`, then `notes answer`.
+5. One round a scene per story, or three when something made stands in footage (below). A line that would cut a designed moment still goes to the person: `notes {action:"checkpoint", id:"critique"}`, then `notes answer`.
 6. A round with no P0 (`none`, or only P1/P2) must be about the video as it is: on a packet
    the video was edited past it is refused.
 7. When the viewer gate is due too (intents written, no bar), the packet carries its sheets and
@@ -42,6 +42,17 @@ first line is `BAR better|worse · <what, at which times>`. A round without it i
 Every critic also answers the anti-AI-edit questions: is each device from the story or
 decoration; do captions break as spoken phrases timed to the voice; do cuts land on an action
 or the voice; do the title and end card feel designed or templated; at each hit, does the picture change as much as your saved references do at theirs, or is the hit decoration? Principles, not a house style.
+
+## Something made in footage
+
+Fire, smoke, an explosion, or layers you name (`look {mode:"critique", made:["lid"]}`) over
+footage: the answer holds a second prompt, for a second fresh critic. Its packet has only pictures (the whole shot,
+the first nine frames close up, the rest close up) and [realism](realism.md). It is not told what was added, or that
+anything was: a critic told "this is fake" finds faults in real footage too. Do not tell it either.
+
+- Its first line is `FILMED · <why>` or `ADDED · <why>`, then P0 to P2 lines. Send both critics' lines in one call.
+- The receipt compares P0s with the round before. Worse: look at both, keep the better one.
+- Stop when it says FILMED with no P0, or after round three. Then show the person, with what is still wrong.
 
 ## The packet
 
