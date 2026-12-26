@@ -196,6 +196,7 @@ How to read it:
 
 ## Performance budgets and frozen parity
 
+- **A project that does not read**: Verified. Too many values, a number out of range or a broken layer stops only that project: `status` and `project {action:"list"}` name it with the reason, a call to it says why, its text stays in `store.json` as it was, and its media files are kept. The app does not list it yet. Evidence: `a_project_that_does_not_read_locks_only_itself` (`kino-store`), `a_project_that_does_not_read_is_named_with_the_reason_and_locks_no_other` (`kino-agent`).
 - **O(1) store and call efficiency**: Verified. `crates/kino-store/tests/perf_budget.rs` (store) and `crates/kino-parity/tests/call_budget.rs` (whole calls) enforce parse/write caps against `crates/kino-store/tests/fixtures/perf-budget.json` across 1 to 20 projects, with bounded LRU caches on disk and in memory.
 - **Frozen canonical parity and 80+ golden PNG frames**: Verified. Pure-Rust engine crates match frozen fixtures captured from `archive/js-reference` across schema, geometry, text, animation, audio plans, ops, blocks, 63 moves, quality rules, and GPU golden renders with zero Node dependency. Evidence: `cargo test --locked -p kino-parity`, `crates/kino-parity/tests/golden_gpu_parity.rs`.
 

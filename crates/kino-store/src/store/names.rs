@@ -13,11 +13,18 @@ impl ProjectStore {
             if projects.iter().any(|p| p.document.id == said) {
                 return Ok(vec![said.to_string()]);
             }
-            Ok((projects.iter())
+            let meant: Vec<String> = (projects.iter())
                 .filter(|p| p.trashed_at.is_none())
                 .filter(|p| p.document.name.trim().to_lowercase() == name)
                 .map(|p| p.document.id.clone())
-                .collect())
+                .collect();
+            // A project that does not read answers with the reason, not as one that is not there.
+            let unread = (state.unread.iter())
+                .find(|kept| kept.is(said) || kept.shown.name.trim().to_lowercase() == name);
+            match unread {
+                Some(kept) if meant.is_empty() => Err(kept.error()),
+                _ => Ok(meant),
+            }
         })
         .await
     }

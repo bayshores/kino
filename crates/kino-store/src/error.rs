@@ -90,6 +90,18 @@ impl StoreError {
         Self::coded("ERR_PROJECT_NOT_FOUND", 404, "Project does not exist.")
     }
 
+    /// The project is in the file but does not read; the others are not touched by it.
+    pub fn project_unreadable(name: &str, reason: &str) -> Self {
+        let reason = reason.trim_end_matches('.');
+        Self::coded(
+            "ERR_PROJECT_UNREADABLE",
+            422,
+            format!(
+                "The project \"{name}\" does not read: {reason}. It stays in the file as it is, and the other projects work."
+            ),
+        )
+    }
+
     pub fn project_trashed(message: impl Into<String>) -> Self {
         Self::coded("ERR_PROJECT_TRASHED", 409, message)
     }

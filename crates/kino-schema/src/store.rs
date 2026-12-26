@@ -1,6 +1,7 @@
 //! Persisted workspace store schema (`store.json`).
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::LazyLock;
 
 use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
@@ -134,15 +135,13 @@ pub struct SavedTextEffectRecord {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Top-level persisted `store.json` state (`STORE_VERSION = 1`).
+/// Top-level persisted `store.json` state without its projects (`STORE_VERSION = 1`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoreFile {
     pub version: u32,
     #[serde(default)]
     pub folders: Vec<FolderRecord>,
-    #[serde(default)]
-    pub projects: Vec<ProjectRecord>,
     #[serde(default)]
     pub easings: Vec<SavedEasingRecord>,
     #[serde(default)]
@@ -156,7 +155,6 @@ impl Default for StoreFile {
         Self {
             version: STORE_VERSION,
             folders: Vec::new(),
-            projects: Vec::new(),
             easings: Vec::new(),
             text_effects: Vec::new(),
             extra: BTreeMap::new(),
@@ -207,13 +205,7 @@ fn validate_store_name(
     Ok(trimmed.to_string())
 }
 
-fn valid_stored_comments(
-    comments: &[Value],
-    id_re: &Regex,
-    scene_id_re: &Regex,
-    author_id_re: &Regex,
-    hash_re: &Regex,
-) -> bool {
+fn valid_stored_comments(comments: &[Value], patterns: &StoredPatterns) -> bool {
     let mut ids = HashSet::new();
     let mut roots = HashSet::new();
     for comment in comments {
@@ -234,19 +226,19 @@ fn valid_stored_comments(
             return false;
         }
         if let Some(pid) = obj.get("parentId") {
-            if !pid.as_str().is_some_and(|s| id_re.is_match(s)) {
+            if !pid.as_str().is_some_and(|s| patterns.id.is_match(s)) {
                 return false;
             }
         } else {
             roots.insert(id.to_string());
         }
         if let Some(aid) = obj.get("authorId")
-            && !aid.as_str().is_some_and(|s| author_id_re.is_match(s))
+            && !aid.as_str().is_some_and(|s| patterns.author_id.is_match(s))
         {
             return false;
         }
         if let Some(hash) = obj.get("authorKeyHash")
-            && !hash.as_str().is_some_and(|s| hash_re.is_match(s))
+            && !hash.as_str().is_some_and(|s| patterns.sha256.is_match(s))
         {
             return false;
         }
@@ -266,7 +258,7 @@ fn valid_stored_comments(
             }
         }
         if let Some(lid) = obj.get("layerId")
-            && !lid.as_str().is_some_and(|s| scene_id_re.is_match(s))
+            && !lid.as_str().is_some_and(|s| patterns.scene_id.is_match(s))
         {
             return false;
         }
@@ -285,45 +277,34 @@ fn valid_stored_comments(
     })
 }
 
-/// Validate and parse a persisted `store.json` string.
-pub fn parse_store_file(input: &str) -> Result<StoreFile, SchemaError> {
-    let raw: Value = serde_json::from_str(input)?;
-    parse_store_value(raw)
+/// The patterns stored ids and marks follow.
+struct StoredPatterns {
+    id: Regex,
+    scene_id: Regex,
+    history_id: Regex,
+    request_id: Regex,
+    sha256: Regex,
+    author_id: Regex,
 }
 
-/// Checks each project's tree against the limits by itself: many projects are not one large one.
-fn validate_trees(store: &mut Value) -> Result<(), SchemaError> {
-    let projects = match store.get_mut("projects") {
-        Some(list) if list.is_array() => list.take(),
-        _ => return validate_json_tree(store),
-    };
-    validate_json_tree(store)?;
-    for (n, project) in projects.as_array().into_iter().flatten().enumerate() {
-        validate_json_tree(project).map_err(|e| match e {
-            // Which project it is in is the only way to find it.
-            SchemaError::Validation { path, message } => SchemaError::validation(
-                path.replacen("document", &format!("document.projects[{n}]"), 1),
-                message,
-            ),
-            other => other,
-        })?;
+static PATTERNS: LazyLock<StoredPatterns> = LazyLock::new(|| {
+    let made = |pattern: &str| Regex::new(pattern).expect("valid regex");
+    StoredPatterns {
+        id: made(r"^[A-Za-z0-9_-]{1,128}$"),
+        scene_id: made(r"^[A-Za-z0-9._:-]{1,128}$"),
+        history_id: made(r"(?i)^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"),
+        request_id: made(r"^[A-Za-z0-9_.:-]{1,128}$"),
+        sha256: made(r"^[a-f0-9]{64}$"),
+        author_id: made(r"^[A-Za-z0-9_-]{8,128}$"),
     }
-    store["projects"] = projects;
-    Ok(())
-}
+});
 
-/// Validate and parse a persisted `store.json` value.
-pub fn parse_store_value(mut value: Value) -> Result<StoreFile, SchemaError> {
-    validate_trees(&mut value)?;
-
-    let id_re = Regex::new(r"^[A-Za-z0-9_-]{1,128}$").expect("valid regex");
-    let scene_id_re = Regex::new(r"^[A-Za-z0-9._:-]{1,128}$").expect("valid regex");
-    let history_id_re =
-        Regex::new(r"(?i)^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$").expect("valid regex");
-    let request_id_re = Regex::new(r"^[A-Za-z0-9_.:-]{1,128}$").expect("valid regex");
-    let sha256_re = Regex::new(r"^[a-f0-9]{64}$").expect("valid regex");
-    let author_id_re = Regex::new(r"^[A-Za-z0-9_-]{8,128}$").expect("valid regex");
-
+/// Validates `store.json` without its projects: the version, folders, easings and text effects.
+/// Each project goes through [`parse_store_project`] by itself, so one that does not read never
+/// locks the others.
+pub fn parse_store_frame(mut value: Value) -> Result<StoreFile, SchemaError> {
+    validate_json_tree(&value)?;
+    let id_re = &PATTERNS.id;
     let obj = value.as_object_mut().ok_or_else(|| {
         SchemaError::validation(
             "store",
@@ -365,7 +346,7 @@ pub fn parse_store_value(mut value: Value) -> Result<StoreFile, SchemaError> {
                     "The project store contains an invalid saved easing.",
                 )
             })?;
-            let id = validate_store_id(rec.get("id"), "Easing ID", &id_re)?;
+            let id = validate_store_id(rec.get("id"), "Easing ID", id_re)?;
             if !ids.insert(id) {
                 return Err(SchemaError::validation(
                     "store.easings",
@@ -416,7 +397,7 @@ pub fn parse_store_value(mut value: Value) -> Result<StoreFile, SchemaError> {
                     "The project store contains an invalid saved text effect.",
                 )
             })?;
-            let id = validate_store_id(rec.get("id"), "Text effect ID", &id_re)?;
+            let id = validate_store_id(rec.get("id"), "Text effect ID", id_re)?;
             if !ids.insert(id) || !rec.contains_key("animation") || !rec.contains_key("rest") {
                 return Err(SchemaError::validation(
                     "store.textEffects",
@@ -454,7 +435,7 @@ pub fn parse_store_value(mut value: Value) -> Result<StoreFile, SchemaError> {
                     "The project store contains an invalid folder.",
                 )
             })?;
-            let id = validate_store_id(rec.get("id"), "Folder ID", &id_re)?;
+            let id = validate_store_id(rec.get("id"), "Folder ID", id_re)?;
             validate_store_name(rec.get("name"), "Folder name", MAX_FOLDER_NAME)?;
             if !folder_ids.insert(id) {
                 return Err(SchemaError::validation(
@@ -471,173 +452,165 @@ pub fn parse_store_value(mut value: Value) -> Result<StoreFile, SchemaError> {
         }
     }
 
-    // Validate projects (including migrating & parsing embedded documents)
-    let mut project_ids = HashSet::new();
+    Ok(serde_json::from_value(value)?)
+}
+
+/// Validates one stored project, and migrates and parses its document. `folders` are the ones the
+/// store has. The caller checks that no two projects share an id.
+pub fn parse_store_project(
+    mut project: Value,
+    folders: &[FolderRecord],
+) -> Result<ProjectRecord, SchemaError> {
+    // Each project is measured by itself: many projects are not one large one.
+    validate_json_tree(&project)?;
+    let patterns = &*PATTERNS;
+    let rec = project.as_object_mut().ok_or_else(|| {
+        SchemaError::validation(
+            "store.projects",
+            "The project store contains an invalid project.",
+        )
+    })?;
+    let raw_doc = rec.get("document").cloned().ok_or_else(|| {
+        SchemaError::validation(
+            "store.projects.document",
+            "Project document must be a JSON object.",
+        )
+    })?;
+    let migrated = migrate_document_value(raw_doc);
+    let parsed_doc = parse_document_value(migrated)?;
+    validate_store_id(
+        Some(&Value::String(parsed_doc.id.clone())),
+        "Project ID",
+        &patterns.id,
+    )?;
+    validate_store_name(
+        Some(&Value::String(parsed_doc.name.clone())),
+        "Project name",
+        MAX_PROJECT_NAME,
+    )?;
+    let revision = rec
+        .get("revision")
+        .and_then(Value::as_u64)
+        .filter(|&r| r >= 1)
+        .ok_or_else(|| {
+            SchemaError::validation(
+                "store.projects",
+                "The project store contains invalid project metadata.",
+            )
+        })?;
+    if !rec.get("createdAt").is_some_and(Value::is_string)
+        || !rec.get("updatedAt").is_some_and(Value::is_string)
     {
-        let projects = obj
-            .get_mut("projects")
-            .and_then(Value::as_array_mut)
-            .ok_or_else(|| {
-                SchemaError::validation(
-                    "store.projects",
-                    "The project store has an unsupported or invalid format.",
-                )
-            })?;
-        for project in projects.iter_mut() {
-            let rec = project.as_object_mut().ok_or_else(|| {
-                SchemaError::validation(
-                    "store.projects",
-                    "The project store contains an invalid project.",
-                )
-            })?;
-            let raw_doc = rec.get("document").cloned().ok_or_else(|| {
-                SchemaError::validation(
-                    "store.projects.document",
-                    "Project document must be a JSON object.",
-                )
-            })?;
-            let migrated = migrate_document_value(raw_doc);
-            let parsed_doc = parse_document_value(migrated)?;
-            validate_store_id(
-                Some(&Value::String(parsed_doc.id.clone())),
-                "Project ID",
-                &id_re,
-            )?;
-            validate_store_name(
-                Some(&Value::String(parsed_doc.name.clone())),
-                "Project name",
-                MAX_PROJECT_NAME,
-            )?;
-            if !project_ids.insert(parsed_doc.id.clone()) {
-                return Err(SchemaError::validation(
-                    "store.projects",
-                    "The project store contains duplicate project IDs.",
-                ));
-            }
-            let revision = rec
-                .get("revision")
-                .and_then(Value::as_u64)
-                .filter(|&r| r >= 1)
-                .ok_or_else(|| {
-                    SchemaError::validation(
-                        "store.projects",
-                        "The project store contains invalid project metadata.",
-                    )
-                })?;
-            if !rec.get("createdAt").is_some_and(Value::is_string)
-                || !rec.get("updatedAt").is_some_and(Value::is_string)
-            {
-                return Err(SchemaError::validation(
-                    "store.projects",
-                    "The project store contains invalid project metadata.",
-                ));
-            }
-            let comments = rec
-                .get("comments")
-                .and_then(Value::as_array)
-                .ok_or_else(|| {
-                    SchemaError::validation(
-                        "store.projects",
-                        "The project store contains invalid project metadata.",
-                    )
-                })?;
-            if !valid_stored_comments(comments, &id_re, &scene_id_re, &author_id_re, &sha256_re) {
-                return Err(SchemaError::validation(
-                    "store.projects.comments",
-                    "The project store contains an invalid comment.",
-                ));
-            }
-            if let Some(hid) = rec.get("historyId")
-                && !hid.as_str().is_some_and(|s| history_id_re.is_match(s))
-            {
-                return Err(SchemaError::validation(
-                    "store.projects",
-                    "The project store contains invalid revision history.",
-                ));
-            }
-            if let Some(hrevs) = rec.get("historyRevisions") {
-                let valid_revs = rec.contains_key("historyId")
-                    && hrevs.as_array().is_some_and(|arr| {
-                        if arr.len() >= HISTORY_LIMIT {
-                            return false;
-                        }
-                        let mut seen = HashSet::new();
-                        arr.iter().all(|r| {
-                            r.as_u64()
-                                .is_some_and(|n| n >= 1 && n < revision && seen.insert(n))
-                        })
-                    });
-                if !valid_revs {
-                    return Err(SchemaError::validation(
-                        "store.projects",
-                        "The project store contains invalid revision history.",
-                    ));
+        return Err(SchemaError::validation(
+            "store.projects",
+            "The project store contains invalid project metadata.",
+        ));
+    }
+    let comments = rec
+        .get("comments")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            SchemaError::validation(
+                "store.projects",
+                "The project store contains invalid project metadata.",
+            )
+        })?;
+    if !valid_stored_comments(comments, patterns) {
+        return Err(SchemaError::validation(
+            "store.projects.comments",
+            "The project store contains an invalid comment.",
+        ));
+    }
+    if let Some(hid) = rec.get("historyId")
+        && !hid
+            .as_str()
+            .is_some_and(|s| patterns.history_id.is_match(s))
+    {
+        return Err(SchemaError::validation(
+            "store.projects",
+            "The project store contains invalid revision history.",
+        ));
+    }
+    if let Some(hrevs) = rec.get("historyRevisions") {
+        let valid_revs = rec.contains_key("historyId")
+            && hrevs.as_array().is_some_and(|arr| {
+                if arr.len() >= HISTORY_LIMIT {
+                    return false;
                 }
-            }
-            if let Some(receipts) = rec.get("operationReceipts") {
-                let valid_receipts = receipts.as_array().is_some_and(|arr| {
-                    arr.len() <= REQUEST_LIMIT
-                        && arr.iter().all(|r| {
-                            let Some(ro) = r.as_object() else {
-                                return false;
-                            };
-                            let id_ok = ro
-                                .get("id")
-                                .and_then(Value::as_str)
-                                .is_some_and(|s| request_id_re.is_match(s));
-                            let scope_ok = ro
-                                .get("scope")
-                                .and_then(Value::as_str)
-                                .is_some_and(|s| s == "owner" || history_id_re.is_match(s));
-                            let fp_ok = ro
-                                .get("fingerprint")
-                                .and_then(Value::as_str)
-                                .is_some_and(|s| sha256_re.is_match(s));
-                            let rev_ok =
-                                ro.get("revision")
-                                    .and_then(Value::as_u64)
-                                    .is_some_and(|rev| {
-                                        rev >= 1
-                                            && rev <= revision
-                                            && ro
-                                                .get("result")
-                                                .and_then(Value::as_object)
-                                                .and_then(|res| res.get("revision"))
-                                                .and_then(Value::as_u64)
-                                                == Some(rev)
-                                    });
-                            id_ok && scope_ok && fp_ok && rev_ok
-                        })
-                });
-                if !valid_receipts {
-                    return Err(SchemaError::validation(
-                        "store.projects",
-                        "The project store contains invalid revision history.",
-                    ));
-                }
-            }
-            match rec.get("folderId") {
-                None | Some(Value::Null) => {}
-                Some(Value::String(fid)) if folder_ids.contains(fid) => {}
-                _ => {
-                    return Err(SchemaError::validation(
-                        "store.projects.folderId",
-                        "The project store refers to a missing folder.",
-                    ));
-                }
-            }
-            match rec.get("trashedAt") {
-                None | Some(Value::Null) | Some(Value::String(_)) => {}
-                _ => {
-                    return Err(SchemaError::validation(
-                        "store.projects.trashedAt",
-                        "The project store contains an invalid trash timestamp.",
-                    ));
-                }
-            }
-            rec.insert("document".to_string(), serde_json::to_value(&parsed_doc)?);
+                let mut seen = HashSet::new();
+                arr.iter().all(|r| {
+                    r.as_u64()
+                        .is_some_and(|n| n >= 1 && n < revision && seen.insert(n))
+                })
+            });
+        if !valid_revs {
+            return Err(SchemaError::validation(
+                "store.projects",
+                "The project store contains invalid revision history.",
+            ));
         }
     }
-
-    Ok(serde_json::from_value(value)?)
+    if let Some(receipts) = rec.get("operationReceipts") {
+        let valid_receipts = receipts.as_array().is_some_and(|arr| {
+            arr.len() <= REQUEST_LIMIT
+                && arr.iter().all(|r| {
+                    let Some(ro) = r.as_object() else {
+                        return false;
+                    };
+                    let id_ok = ro
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| patterns.request_id.is_match(s));
+                    let scope_ok = ro
+                        .get("scope")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s == "owner" || patterns.history_id.is_match(s));
+                    let fp_ok = ro
+                        .get("fingerprint")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| patterns.sha256.is_match(s));
+                    let rev_ok = ro
+                        .get("revision")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|rev| {
+                            rev >= 1
+                                && rev <= revision
+                                && ro
+                                    .get("result")
+                                    .and_then(Value::as_object)
+                                    .and_then(|res| res.get("revision"))
+                                    .and_then(Value::as_u64)
+                                    == Some(rev)
+                        });
+                    id_ok && scope_ok && fp_ok && rev_ok
+                })
+        });
+        if !valid_receipts {
+            return Err(SchemaError::validation(
+                "store.projects",
+                "The project store contains invalid revision history.",
+            ));
+        }
+    }
+    match rec.get("folderId") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(fid)) if folders.iter().any(|f| f.id == *fid) => {}
+        _ => {
+            return Err(SchemaError::validation(
+                "store.projects.folderId",
+                "The project store refers to a missing folder.",
+            ));
+        }
+    }
+    match rec.get("trashedAt") {
+        None | Some(Value::Null) | Some(Value::String(_)) => {}
+        _ => {
+            return Err(SchemaError::validation(
+                "store.projects.trashedAt",
+                "The project store contains an invalid trash timestamp.",
+            ));
+        }
+    }
+    rec.insert("document".to_string(), serde_json::to_value(&parsed_doc)?);
+    Ok(serde_json::from_value(project)?)
 }

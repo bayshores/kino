@@ -17,11 +17,11 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use chrono::Utc;
 use kino_schema::{
-    CommentRecord, DELETED_SCENES_LIMIT, DOCUMENT_VERSION, DeletedScenes, Document, EasingSpec,
-    FolderRecord, HISTORY_LIMIT, MAX_EASING_NAME, MAX_EASINGS, MAX_FOLDER_NAME, MAX_PROJECT_NAME,
+    CommentRecord, DELETED_SCENES_LIMIT, DeletedScenes, Document, EasingSpec, FolderRecord,
+    HISTORY_LIMIT, MAX_EASING_NAME, MAX_EASINGS, MAX_FOLDER_NAME, MAX_PROJECT_NAME,
     MAX_TEXT_EFFECT_RECORD_BYTES, MAX_TEXT_EFFECTS, OperationReceipt, ProjectRecord, REQUEST_LIMIT,
-    STORE_VERSION, SavedEasingRecord, SavedTextEffectRecord, StoreFile, migrate_document_value,
-    parse_document_value, parse_store_value,
+    STORE_VERSION, SavedEasingRecord, SavedTextEffectRecord, migrate_document_value,
+    parse_document_value, parse_store_frame,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -42,7 +42,10 @@ use crate::perf::{OwnCounters, PerfCounters, global_perf_counters};
 
 mod names;
 mod requests;
+mod unread;
 pub use requests::*;
+pub use unread::UnreadProject;
+use unread::{KeptProject, Stored, read_project};
 
 const STORE_FILE: &str = "store.json";
 const STORE_LOCK_FILE: &str = ".store.lock";
@@ -345,6 +348,8 @@ struct CachedStoreState {
     version: u32,
     folders: Vec<FolderRecord>,
     projects: Vec<CachedProject>,
+    /// In the order of the file.
+    unread: Vec<KeptProject>,
     easings: Vec<SavedEasingRecord>,
     text_effects: Vec<SavedTextEffectRecord>,
     extra: BTreeMap<String, Value>,
@@ -356,6 +361,7 @@ impl Default for CachedStoreState {
             version: STORE_VERSION,
             folders: Vec::new(),
             projects: Vec::new(),
+            unread: Vec::new(),
             easings: Vec::new(),
             text_effects: Vec::new(),
             extra: BTreeMap::new(),
@@ -390,24 +396,20 @@ struct WireProject<'a> {
 struct WireStore<'a> {
     version: u32,
     folders: &'a [FolderRecord],
-    projects: Vec<WireProject<'a>>,
+    projects: Vec<WireEntry<'a>>,
     easings: &'a [SavedEasingRecord],
     text_effects: &'a [SavedTextEffectRecord],
     #[serde(flatten)]
     extra: &'a BTreeMap<String, Value>,
 }
 
-/// Helper used during cold load to capture each project's original `RawValue` JSON slice so
-/// untouched documents never need re-serialization on subsequent writes of other projects.
-#[derive(Deserialize)]
-struct RawProjectsCapture {
-    #[serde(default)]
-    projects: Vec<RawProjectDocOnly>,
-}
-
-#[derive(Deserialize)]
-struct RawProjectDocOnly {
-    document: Box<RawValue>,
+/// One entry of the written project list.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WireEntry<'a> {
+    Read(Box<WireProject<'a>>),
+    /// A project that does not read goes back as the text it had.
+    Unread(&'a RawValue),
 }
 
 /// Assemble `store.json` text from cached `Arc<Box<RawValue>>` document slices.
@@ -418,7 +420,7 @@ fn serialize_store_state(state: &mut CachedStoreState) -> StoreResult<String> {
         doc_jsons.push(project.ensure_doc_json()?);
     }
 
-    let wire_projects: Vec<WireProject<'_>> = state
+    let mut wire_projects: Vec<WireEntry<'_>> = state
         .projects
         .iter()
         .zip(doc_jsons.iter())
@@ -436,7 +438,12 @@ fn serialize_store_state(state: &mut CachedStoreState) -> StoreResult<String> {
             trashed_at: p.trashed_at.as_deref(),
             extra: &p.extra,
         })
+        .map(|project| WireEntry::Read(Box::new(project)))
         .collect();
+    for kept in &state.unread {
+        let at = kept.at.min(wire_projects.len());
+        wire_projects.insert(at, WireEntry::Unread(kept.text.as_ref().as_ref()));
+    }
 
     let wire = WireStore {
         version: state.version,
@@ -536,60 +543,48 @@ impl ProjectStore {
             StoreError::store_io(format!("Could not read the project store: {err}"))
         })?;
 
-        let raw_value: Value = serde_json::from_str(&raw_text).map_err(|_| {
-            StoreError::corrupt_store("The project store could not be read as valid JSON.")
-        })?;
-
-        // Check whether any project document was at an older schema version before migration.
-        let mut migrated = false;
-        let original_versions: Vec<Option<u64>> = raw_value
-            .get("projects")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .map(|p| {
-                        p.get("document")
-                            .and_then(|d| d.get("version"))
-                            .and_then(Value::as_u64)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        // Capture raw JSON slices of untouched documents from the raw file text.
-        let raw_capture: Option<RawProjectsCapture> = serde_json::from_str(&raw_text).ok();
-
-        let store_file: StoreFile = parse_store_value(raw_value).map_err(|err| {
+        let not_json =
+            |_| StoreError::corrupt_store("The project store could not be read as valid JSON.");
+        let invalid = |why: String| {
             StoreError::corrupt_store(format!(
-                "The project store has an unsupported or invalid format: {err}"
+                "The project store has an unsupported or invalid format: {why}"
             ))
-        })?;
+        };
+        // Every part stays text until its own turn, so a project that does not read stops only
+        // itself.
+        let mut parts: BTreeMap<String, Box<RawValue>> =
+            serde_json::from_str(&raw_text).map_err(not_json)?;
+        drop(raw_text);
+        let texts: Vec<Box<RawValue>> = parts
+            .remove("projects")
+            .and_then(|list| serde_json::from_str(list.get()).ok())
+            .ok_or_else(|| invalid("it has no list of projects".to_string()))?;
+        let mut frame = serde_json::Map::new();
+        for (key, text) in parts {
+            frame.insert(key, serde_json::from_str(text.get()).map_err(not_json)?);
+        }
+        let store_file =
+            parse_store_frame(Value::Object(frame)).map_err(|why| invalid(why.to_string()))?;
 
-        let mut projects = Vec::with_capacity(store_file.projects.len());
-        for (idx, record) in store_file.projects.into_iter().enumerate() {
-            let was_old = original_versions
-                .get(idx)
-                .copied()
-                .flatten()
-                .is_some_and(|v| v != u64::from(DOCUMENT_VERSION));
-            if was_old {
-                migrated = true;
+        let mut migrated = false;
+        let mut projects = Vec::with_capacity(texts.len());
+        let mut unread = Vec::new();
+        let mut seen = HashSet::new();
+        for (at, text) in texts.into_iter().enumerate() {
+            match read_project(text, at, &store_file.folders, &mut seen) {
+                Stored::Read { record, document } => {
+                    migrated |= document.is_none();
+                    projects.push(CachedProject::from_record(*record, document.map(Arc::new)));
+                }
+                Stored::Unread(kept) => unread.push(kept),
             }
-            let cached_raw = if !was_old {
-                raw_capture
-                    .as_ref()
-                    .and_then(|cap| cap.projects.get(idx))
-                    .map(|p| Arc::new(p.document.clone()))
-            } else {
-                None
-            };
-            projects.push(CachedProject::from_record(record, cached_raw));
         }
 
         let state = CachedStoreState {
             version: store_file.version,
             folders: store_file.folders,
             projects,
+            unread,
             easings: store_file.easings,
             text_effects: store_file.text_effects,
             extra: store_file.extra,
@@ -894,6 +889,7 @@ impl ProjectStore {
                     id: p.document.id.clone(),
                     media_ids: document_media_ids(&p.document).into_iter().collect(),
                 })
+                .chain(state.unread.iter().map(KeptProject::media))
                 .collect())
         })
         .await
@@ -902,6 +898,7 @@ impl ProjectStore {
     pub async fn get_project(&self, id: &str) -> StoreResult<Option<ProjectEntry>> {
         validate_id(id, "Project ID")?;
         self.read(|state| {
+            state.refuse_unread(id)?;
             Ok(state
                 .projects
                 .iter()
@@ -917,6 +914,7 @@ impl ProjectStore {
     ) -> StoreResult<Option<ReadonlyProjectEntry>> {
         validate_id(id, "Project ID")?;
         self.read(|state| {
+            state.refuse_unread(id)?;
             Ok(state
                 .projects
                 .iter()
@@ -997,6 +995,7 @@ impl ProjectStore {
             {
                 return Err(StoreError::duplicate_project(&validated_doc.id));
             }
+            state.refuse_unread(&validated_doc.id)?;
             require_folder_exists(state, validated_folder.as_deref())?;
             let project = CachedProject::new_record(validated_doc, validated_folder, now_iso());
             let entry = project.entry();
@@ -1291,6 +1290,7 @@ impl ProjectStore {
                 .iter()
                 .position(|f| f.id == id)
                 .ok_or_else(|| StoreError::folder_not_found("Folder does not exist."))?;
+            state.refuse_folder_of_unread(id)?;
             state.folders.remove(idx);
             let now = now_iso();
             let mut trashed_project_ids = Vec::new();
@@ -1643,6 +1643,7 @@ fn require_folder_exists(state: &CachedStoreState, folder_id: Option<&str>) -> S
 }
 
 fn require_project<'a>(state: &'a CachedStoreState, id: &str) -> StoreResult<&'a CachedProject> {
+    state.refuse_unread(id)?;
     state
         .projects
         .iter()
@@ -1654,6 +1655,7 @@ fn require_project_mut<'a>(
     state: &'a mut CachedStoreState,
     id: &str,
 ) -> StoreResult<&'a mut CachedProject> {
+    state.refuse_unread(id)?;
     state
         .projects
         .iter_mut()

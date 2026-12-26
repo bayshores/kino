@@ -99,7 +99,7 @@ pub use stage_themes::{
 };
 pub use store::{
     CommentRecord, DeletedScenes, FolderRecord, OperationReceipt, ProjectRecord, SavedEasingRecord,
-    SavedTextEffectRecord, StoreFile, parse_store_file, parse_store_value,
+    SavedTextEffectRecord, StoreFile, parse_store_frame, parse_store_project,
 };
 pub use validate::{
     is_valid_color, is_valid_font_source, is_valid_id, normalize_paint_value, validate_json_tree,
