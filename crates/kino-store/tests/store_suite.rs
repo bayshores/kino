@@ -1909,3 +1909,94 @@ async fn media_records_list_in_the_same_order_on_every_system() {
     let listed = media.read_all_records().unwrap();
     assert_eq!(listed.into_iter().map(|r| r.id).collect::<Vec<_>>(), ids);
 }
+
+/// Three ways a project can be broken: each one locks only itself, and its text stays in the file.
+#[tokio::test]
+async fn a_project_that_does_not_read_locks_only_itself() {
+    let temp = TempDir::new("kino-unread");
+    let store = ProjectStore::open(&temp.0).unwrap();
+    let folder = store.create_folder("Clients").await.unwrap();
+    for id in ["first", "large", "number", "layer", "last"] {
+        let inside = (id == "layer").then_some(folder.id.as_str());
+        let doc = sample_doc(id, &format!("The {id} film"));
+        store.create_project(doc, inside).await.unwrap();
+    }
+    let media = "0f0f0f0f-0000-4000-8000-000000000001.mp4";
+    let mut file: Value =
+        serde_json::from_str(&fs::read_to_string(store.store_path()).unwrap()).unwrap();
+    file["projects"][1]["filler"] = json!(vec![0; kino_schema::MAX_TREE_NODES]);
+    file["projects"][2]["document"]["scenes"][0]["width"] = json!("TOO LARGE");
+    file["projects"][3]["document"]["scenes"][0]["layers"][0] =
+        json!({ "id": "l1", "type": "nothing", "src": format!("/api/media/{media}") });
+    let text = |file: &Value, n: usize| {
+        let project = serde_json::to_string(&file["projects"][n]).unwrap();
+        project.replace("\"TOO LARGE\"", "1e999")
+    };
+    let broken: Vec<String> = (1..4).map(|n| text(&file, n)).collect();
+    let whole = serde_json::to_string(&file).unwrap();
+    fs::write(store.store_path(), whole.replace("\"TOO LARGE\"", "1e999")).unwrap();
+
+    let store = ProjectStore::open(&temp.0).unwrap();
+    let ids = |list: Vec<kino_store::ProjectSummary>| -> BTreeSet<String> {
+        list.into_iter().map(|p| p.id).collect()
+    };
+    let read = BTreeSet::from(["first".to_string(), "last".to_string()]);
+    assert_eq!(ids(store.list_projects().await.unwrap()), read);
+    let unread = store.list_unread_projects().await.unwrap();
+    let named: Vec<_> = unread
+        .iter()
+        .map(|p| (p.id.as_deref(), p.name.as_str()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (Some("large"), "The large film"),
+            (Some("number"), "The number film"),
+            (Some("layer"), "The layer film"),
+        ]
+    );
+    assert!(unread[0].reason.contains("too many values"), "{unread:?}");
+    assert!(unread.iter().all(|p| !p.reason.is_empty()));
+
+    // Saving, adding and deleting others leaves the broken ones as they were, in their places.
+    store.rename_project("first", "Renamed").await.unwrap();
+    store
+        .create_project(sample_doc("new", "New"), None)
+        .await
+        .unwrap();
+    let saved = fs::read_to_string(store.store_path()).unwrap();
+    let places: Vec<usize> = broken
+        .iter()
+        .map(|text| saved.find(text).unwrap())
+        .collect();
+    assert!(places.is_sorted());
+    assert!(saved.find("Renamed").unwrap() < places[0]);
+    store.trash_project("last").await.unwrap();
+    store.delete_project_forever("last").await.unwrap();
+    let saved = fs::read_to_string(store.store_path()).unwrap();
+    assert!(broken.iter().all(|text| saved.contains(text)));
+
+    // Nothing takes away what a broken project needs, and a call to it says why it fails.
+    let used = store.project_media_references().await.unwrap();
+    assert!(
+        used.iter()
+            .any(|p| p.id == "layer" && p.media_ids == [media])
+    );
+    for refused in [
+        store.get_project("large").await.map(|_| ()),
+        store.trash_project("large").await.map(|_| ()),
+        store
+            .create_project(sample_doc("large", "Again"), None)
+            .await
+            .map(|_| ()),
+    ] {
+        let why = refused.unwrap_err().to_string();
+        assert!(why.contains("\"The large film\" does not read"), "{why}");
+    }
+    let why = store
+        .delete_folder(&folder.id)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("The layer film"), "{why}");
+}

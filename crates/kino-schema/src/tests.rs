@@ -1152,12 +1152,12 @@ fn piece_settings_and_store_schemas() {
             ]
         }]
     });
-    let store = parse_store_value(store_json).unwrap();
+    let (store, projects) = read_store(store_json).unwrap();
     assert_eq!(store.version, STORE_VERSION);
-    assert_eq!(store.projects.len(), 1);
-    assert_eq!(store.projects[0].document.version, DOCUMENT_VERSION);
-    assert!(!store.projects[0].document.scenes[0].background_enabled);
-    assert_eq!(store.projects[0].comments.len(), 2);
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].document.version, DOCUMENT_VERSION);
+    assert!(!projects[0].document.scenes[0].background_enabled);
+    assert_eq!(projects[0].comments.len(), 2);
 
     // Reply-to-reply rejected in store comments
     let bad_reply = json!({
@@ -1177,7 +1177,7 @@ fn piece_settings_and_store_schemas() {
             ]
         }]
     });
-    assert!(parse_store_value(bad_reply).is_err());
+    assert!(read_store(bad_reply).is_err());
 }
 
 #[test]
@@ -1690,6 +1690,20 @@ fn a_solved_camera_has_one_row_for_each_sample() {
     assert!(refused.contains("one row of twelve numbers"), "{refused}");
 }
 
+/// The store without its projects, then every project by itself.
+fn read_store(mut store: Value) -> Result<(StoreFile, Vec<ProjectRecord>), SchemaError> {
+    let projects = store["projects"].take();
+    let frame = parse_store_frame(store)?;
+    let read = |project: &Value| parse_store_project(project.clone(), &frame.folders);
+    let projects = projects
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(read)
+        .collect::<Result<_, _>>()?;
+    Ok((frame, projects))
+}
+
 /// Many projects do not lock the store: only one that is too large by itself is refused.
 #[test]
 fn a_store_holds_many_large_projects() {
@@ -1707,10 +1721,10 @@ fn a_store_holds_many_large_projects() {
             })
         };
         let projects: Vec<Value> = (0..projects).map(project).collect();
-        parse_store_value(json!({ "version": 1, "folders": [], "projects": projects }))
+        read_store(json!({ "version": 1, "folders": [], "projects": projects }))
     };
     let opened = store(3, MAX_TREE_NODES / 2).expect("three projects of half the limit each");
-    assert_eq!(opened.projects.len(), 3);
+    assert_eq!(opened.1.len(), 3);
     let refused = store(1, MAX_TREE_NODES).unwrap_err().to_string();
-    assert!(refused.contains("document.projects[0].filler"), "{refused}");
+    assert!(refused.contains("document.filler"), "{refused}");
 }

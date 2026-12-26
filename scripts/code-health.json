@@ -131,10 +131,6 @@
    "crates/kino-ui/src/state.rs::id"
   ],
   [
-   "crates/kino-schema/src/store.rs::default",
-   "crates/kino-store/src/store.rs::default"
-  ],
-  [
    "crates/kino-store/src/atomic.rs::hex_nibble",
    "crates/kino-ui/src/markdown.rs::hex_val"
   ],
@@ -509,7 +505,6 @@
   "crates/kino-schema/src/settings.rs::load_settings": 600,
   "crates/kino-schema/src/stage_themes.rs::builtin_stage_themes": 300,
   "crates/kino-schema/src/stage_themes.rs::validate_stage_theme_manifest": 300,
-  "crates/kino-schema/src/store.rs::parse_store_value": 400,
   "crates/kino-server/src/ws.rs::handle_socket": 400,
   "crates/kino-store/src/comments.rs::change_comment": 300,
   "crates/kino-store/src/pieces.rs::import_checked": 300,
@@ -951,9 +946,6 @@
    "STAGE_PACK_MAX_SCRIM_PERCENT",
    "STAGE_PACK_MIN_SCRIM_PERCENT",
    "pick_stage_edition"
-  ],
-  "crates/kino-schema/src/store.rs": [
-   "parse_store_file"
   ],
   "crates/kino-server/src/sse.rs": [
    "active_app_streams_counter"

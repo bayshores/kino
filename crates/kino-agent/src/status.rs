@@ -10,12 +10,14 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use kino_schema::{Document, Layer, Scene};
+use kino_store::{ReadonlyProjectEntry, StoreError};
 use serde_json::{Value, json};
 
 use crate::AgentService;
 use crate::board::board_pace_summary;
 use crate::brief::brief_checklist;
 use crate::call_target::{call_project, call_scene, worked_on_scene};
+use crate::project::unread_lines;
 use crate::refs::{assign_codes, code_of, ref_name};
 use crate::stops::{StopStatus, is_waiting, read_of, stops_summary, waiting_stop};
 use crate::types::{AgentError, CallerContext, ToolResponse};
@@ -965,6 +967,31 @@ pub(crate) fn status_move(
     (direction, step, call)
 }
 
+/// The project `status` shows. `None` when the call names none and the open one is gone or does not
+/// read: the list then says which ones there are.
+async fn project_of_call(
+    svc: &AgentService,
+    input: &Value,
+    project_id: &str,
+) -> Result<Option<ReadonlyProjectEntry>, AgentError> {
+    let named = input.get("project").is_some() || input.get("projectId").is_some();
+    match svc.store().get_project_readonly(project_id).await {
+        Ok(Some(entry)) => Ok(Some(entry)),
+        Ok(None)
+        | Err(StoreError::Coded {
+            code: "ERR_PROJECT_UNREADABLE",
+            ..
+        }) if !named => {
+            let _ = svc.current_project().clear_if(project_id);
+            Ok(None)
+        }
+        Ok(None) => Err(AgentError::NotFound(format!(
+            "Project \"{project_id}\" not found."
+        ))),
+        Err(why) => Err(why.into()),
+    }
+}
+
 /// Execute the `status` verb (strictly read-only on `store.json`).
 pub async fn handle_status(
     svc: &AgentService,
@@ -975,14 +1002,8 @@ pub async fn handle_status(
         return list_projects_summary(svc).await;
     };
 
-    let Some(entry) = svc.store().get_project_readonly(&project_id).await? else {
-        if input.get("project").is_none() && input.get("projectId").is_none() {
-            let _ = svc.current_project().clear_if(&project_id);
-            return list_projects_summary(svc).await;
-        }
-        return Err(AgentError::NotFound(format!(
-            "Project \"{project_id}\" not found."
-        )));
+    let Some(entry) = project_of_call(svc, input, &project_id).await? else {
+        return list_projects_summary(svc).await;
     };
 
     let doc = &entry.document;
@@ -1376,10 +1397,23 @@ fn clamped_page_req(page: usize) -> usize {
 
 async fn list_projects_summary(svc: &AgentService) -> Result<ToolResponse, AgentError> {
     let projects = svc.store().list_projects().await?;
+    let unread = svc.store().list_unread_projects().await?;
+    let with_unread = |mut data: Value| {
+        if !unread.is_empty() {
+            data["unread"] = json!(unread);
+        }
+        data
+    };
     if projects.is_empty() {
         let create_call = "project {\"action\":\"create\",\"name\":\"My Video\"}";
-        let text = format!("No projects yet. Create one with {create_call}.");
-        return Ok(ToolResponse::ok(json!({ "projects": [] }), text).with_next(create_call));
+        let mut lines = vec![if unread.is_empty() {
+            format!("No projects yet. Create one with {create_call}.")
+        } else {
+            format!("No project reads. Create one with {create_call}.")
+        }];
+        lines.extend(unread_lines(&unread));
+        let data = with_unread(json!({ "projects": [] }));
+        return Ok(ToolResponse::ok(data, lines.join("\n")).with_next(create_call));
     }
     let mut lines = vec![format!(
         "{} (none open; pass project=\"<id>\" or run project {{\"action\":\"open\",\"id\":\"<id>\"}})",
@@ -1403,6 +1437,7 @@ async fn list_projects_summary(svc: &AgentService) -> Result<ToolResponse, Agent
     if projects.len() > 30 {
         lines.push(format!("  +{} more", projects.len() - 30));
     }
+    lines.extend(unread_lines(&unread));
     let summary: Vec<Value> = projects
         .iter()
         .map(|p| {
@@ -1416,10 +1451,11 @@ async fn list_projects_summary(svc: &AgentService) -> Result<ToolResponse, Agent
         })
         .collect();
 
-    Ok(
-        ToolResponse::ok(json!({ "projects": summary }), lines.join("\n"))
-            .with_next(format!("status {}", json!({ "project": projects[0].id }))),
+    Ok(ToolResponse::ok(
+        with_unread(json!({ "projects": summary })),
+        lines.join("\n"),
     )
+    .with_next(format!("status {}", json!({ "project": projects[0].id }))))
 }
 
 #[cfg(test)]

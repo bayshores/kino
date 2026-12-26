@@ -11,6 +11,7 @@ use kino_schema::{
     FrameRate, Paint, builtin_stage_themes, create_document, is_valid_stage_id, load_settings,
     parse_document_value,
 };
+use kino_store::UnreadProject;
 use serde_json::{Value, json};
 
 use crate::AgentService;
@@ -90,6 +91,21 @@ fn closest_action(name: &str) -> Option<&'static str> {
     best.map(|(a, _)| a)
 }
 
+/// One line for each project that does not read, for the lists an agent gets.
+pub(crate) fn unread_lines(unread: &[UnreadProject]) -> Vec<String> {
+    const SHOWN: usize = 10;
+    let mut lines: Vec<String> = (unread.iter().take(SHOWN))
+        .map(|p| {
+            let id = p.id.as_deref().unwrap_or("no id");
+            format!("! {id} ({}) does not read: {}", p.name, p.reason)
+        })
+        .collect();
+    if unread.len() > SHOWN {
+        lines.push(format!("! {} more do not read", unread.len() - SHOWN));
+    }
+    lines
+}
+
 async fn action_list(svc: &AgentService, input: &Value) -> Result<ToolResponse, AgentError> {
     let include_trashed = input
         .get("includeTrashed")
@@ -123,15 +139,18 @@ async fn action_list(svc: &AgentService, input: &Value) -> Result<ToolResponse, 
             p.id, p.name, p.revision, p.scene_count
         ));
     }
+    let unread = svc.store().list_unread_projects().await?;
+    lines.extend(unread_lines(&unread));
 
-    Ok(ToolResponse::ok(
-        json!({
-            "current": current,
-            "projects": projects,
-            "trashed": trashed,
-        }),
-        lines.join("\n"),
-    ))
+    let mut data = json!({
+        "current": current,
+        "projects": projects,
+        "trashed": trashed,
+    });
+    if !unread.is_empty() {
+        data["unread"] = json!(unread);
+    }
+    Ok(ToolResponse::ok(data, lines.join("\n")))
 }
 
 async fn action_new(svc: &AgentService, input: &Value) -> Result<ToolResponse, AgentError> {

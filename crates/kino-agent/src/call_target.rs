@@ -362,6 +362,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_project_that_does_not_read_is_named_with_the_reason_and_locks_no_other() {
+        let ws = Workspace::new("unread");
+        let good = ws.project("Good film").await;
+        let bad = ws.project("Bad film").await;
+        let file = ws.svc.store().store_path().to_path_buf();
+        let mut stored: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        for project in stored["projects"].as_array_mut().unwrap() {
+            if project["document"]["id"] == json!(bad) {
+                project["document"]["scenes"] = json!("gone");
+            }
+        }
+        std::fs::write(&file, stored.to_string()).unwrap();
+
+        // The bad one is still the open one here.
+        for (verb, input) in [
+            (ToolVerb::Status, json!({})),
+            (ToolVerb::Project, json!({ "action": "list" })),
+        ] {
+            let list = ws.call(verb, input).await.expect("a list");
+            assert!(list.contains(&good), "{list}");
+            assert!(list.contains("(Bad film) does not read: "), "{list}");
+        }
+        for said in [bad.as_str(), "bad film"] {
+            let refused = ws.call(ToolVerb::Status, json!({ "project": said })).await;
+            let why = refused.expect_err("does not read").to_string();
+            assert!(why.contains("\"Bad film\" does not read"), "{why}");
+        }
+        let opened = ws.call(ToolVerb::Status, json!({ "project": "Good film" }));
+        assert!(opened.await.is_ok());
+    }
+
+    #[tokio::test]
     async fn a_project_can_be_named_by_its_name_and_never_answers_with_another() {
         let ws = Workspace::new("by-name");
         let film = ws.project("Launch film").await;
