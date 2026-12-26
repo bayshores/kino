@@ -1336,8 +1336,8 @@ fn clear_stretches(moments: &[usize], reads: &[usize]) -> impl Iterator<Item = (
 /// Tiny pictures say where to look; [`FLASH_FINE`] is wide enough for moving texture to average out.
 pub(crate) const FLASH_WIDTH: u32 = 96;
 pub(crate) const FLASH_FINE: u32 = 384;
-/// Frames read where the layers' own numbers point to flashing: 40 s at 30 fps.
-const FLASH_FRAMES: usize = 1200;
+/// Seconds of pictures read where the layers' own numbers point to flashing.
+const FLASH_SECONDS: f64 = 40.0;
 /// Layers left out one by one to find the one that flashes.
 const FLASH_SUSPECTS: usize = 8;
 /// Layers under this share of the frame are too small to flash dangerously.
@@ -1639,15 +1639,15 @@ fn data_flashing(
 ) -> (Vec<FlashSpan>, Vec<Finding>) {
     let suspects = flash_windows(view, ctx);
     // What the layers do comes first, so a restless clip cannot use up the pictures it needs.
+    let most = (FLASH_SECONDS * view.fps).round() as usize;
     let mut looked: BTreeSet<usize> = BTreeSet::new();
     // What is left over, once a file however many shots it is cut into.
     let mut late: Vec<(Option<&ViewItem>, usize, usize)> = Vec::new();
     let layers = suspects.windows.iter().map(|window| (None, *window));
     let clips = (suspects.clips.iter()).map(|(item, window)| (Some(*item), *window));
     for (item, (from, to)) in layers.chain(clips) {
-        let new = (from..=to).filter(|at| !looked.contains(at));
-        let new: Vec<usize> = new.collect();
-        let (now, rest) = new.split_at(new.len().min(FLASH_FRAMES - looked.len()));
+        let new: Vec<usize> = (from..=to).filter(|at| !looked.contains(at)).collect();
+        let (now, rest) = new.split_at(new.len().min(most - looked.len()));
         looked.extend(now);
         if let (Some(&first), Some(&last)) = (rest.first(), rest.last()) {
             let file = |item: Option<&ViewItem>| item.and_then(|item| item.src.clone());

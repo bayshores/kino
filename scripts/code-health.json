@@ -189,7 +189,7 @@
   "crates/kino-agent/src/references.rs": 3300,
   "crates/kino-agent/src/refs.rs": 1300,
   "crates/kino-agent/src/render.rs": 3200,
-  "crates/kino-agent/src/review.rs": 1700,
+  "crates/kino-agent/src/review.rs": 1600,
   "crates/kino-agent/src/scene_ops.rs": 2100,
   "crates/kino-agent/src/scene_ops/move_op.rs": 1500,
   "crates/kino-agent/src/setup.rs": 1100,

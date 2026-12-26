@@ -288,31 +288,37 @@ fn current(record: &MediaRecord) -> bool {
 /// found now and kept in its record, so this runs once a file. A failure is kept too
 /// (`shotsError`), so later calls do not run FFmpeg on that file again. Err: why there are none.
 pub(crate) async fn file_shots(svc: &AgentService, record: &MediaRecord) -> Result<Value, String> {
-    let known = record.extra.get("shots").filter(|s| s.is_array()).cloned();
-    let failed = record
-        .extra
-        .get("shotsError")
-        .and_then(Value::as_str)
-        .filter(|line| !line.is_empty());
-    if let Some(shots) = &known
-        && (current(record) || failed.is_some())
-    {
-        return Ok(shots.clone());
-    }
-    if let Some(line) = failed {
-        return Err(shots_error_reason(line));
+    if let Some(kept) = kept_shots(record) {
+        return kept;
     }
     let _job = SHOT_JOB.lock().await;
-    // Another call may have found them while this one waited.
-    if let Ok(Some(now)) = svc.media().read_record(&record.id)
-        && current(&now)
-        && let Some(shots) = now.extra.get("shots").filter(|s| s.is_array())
-    {
-        return Ok(shots.clone());
+    // Another call may have looked while this one waited: its answer holds, also when it failed.
+    let now = svc.media().read_record(&record.id).ok().flatten();
+    if let Some(kept) = now.as_ref().and_then(kept_shots) {
+        return kept;
     }
     match scan(svc, record).await {
         Ok(found) => Ok(found["shots"].clone()),
-        Err(line) => known.ok_or_else(|| shots_error_reason(&line)),
+        Err(line) => shots_in(record).ok_or_else(|| shots_error_reason(&line)),
+    }
+}
+
+fn shots_in(record: &MediaRecord) -> Option<Value> {
+    (record.extra.get("shots"))
+        .filter(|shots| shots.is_array())
+        .cloned()
+}
+
+/// What a record says of its shots: them, or why there are none. `None`: nobody looked with the
+/// current finder.
+fn kept_shots(record: &MediaRecord) -> Option<Result<Value, String>> {
+    let failed = (record.extra.get("shotsError"))
+        .and_then(Value::as_str)
+        .filter(|line| !line.is_empty());
+    match (shots_in(record), failed) {
+        (Some(shots), failed) if failed.is_some() || current(record) => Some(Ok(shots)),
+        (_, Some(line)) => Some(Err(shots_error_reason(line))),
+        _ => None,
     }
 }
 

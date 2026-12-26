@@ -16,6 +16,7 @@ use rayon::prelude::*;
 
 use crate::auto_fix::{fix_ops_for, keep_layouts};
 use crate::check_view::{CheckView, CheckViewOptions, create_check_view};
+use crate::every_picture::{FLASHING, Views, every_picture_view};
 use crate::level::STYLE_ERRORS;
 use crate::pixels::{
     CachedFrameProvider, check_contrast, check_dark_under_title, check_flashing,
@@ -1802,6 +1803,20 @@ pub fn run_quality(
     ctx: &CheckContext<'_>,
     document_waivers: &[CheckWaiver],
 ) -> CheckReport {
+    let views = Views {
+        view,
+        every_picture: None,
+    };
+    run_views(&views, options, ctx, document_waivers)
+}
+
+fn run_views(
+    views: &Views<'_>,
+    options: &CheckOptions,
+    ctx: &CheckContext<'_>,
+    document_waivers: &[CheckWaiver],
+) -> CheckReport {
+    let view = views.view;
     let started = Instant::now();
     let mut notes = Vec::new();
 
@@ -1865,7 +1880,8 @@ pub fn run_quality(
     let mut pixel_results: Vec<(usize, Vec<Finding>, Vec<String>)> =
         Vec::with_capacity(pixel_specs.len());
     for (order, spec) in pixel_specs {
-        let (f, n) = run_spec(spec, view, ctx, cached.as_ref());
+        let seen = (views.every_picture).filter(|_| spec.code == FLASHING);
+        let (f, n) = run_spec(spec, seen.unwrap_or(view), ctx, cached.as_ref());
         pixel_results.push((order, f, n));
     }
 
@@ -2029,7 +2045,15 @@ pub fn check_scene(
         crate::programs::probe_programs(document, &mut view, provider, rate, ctx);
     }
     let doc_waivers = document.check_waivers.as_deref().unwrap_or(&[]);
-    Ok(run_quality(&view, options, ctx, doc_waivers))
+    let mut every_picture = every_picture_view(document, scene, options, ctx, view.fps)?;
+    if let Some(fine) = &mut every_picture {
+        fine.programs = view.programs.clone();
+    }
+    let views = Views {
+        view: &view,
+        every_picture: every_picture.as_ref(),
+    };
+    Ok(run_views(&views, options, ctx, doc_waivers))
 }
 
 /// Run quality checks across every scene in a `Document`.
