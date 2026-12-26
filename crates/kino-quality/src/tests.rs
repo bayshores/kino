@@ -744,6 +744,58 @@ fn pixel_flashing_detects_strobe_over_3hz() {
     }
 }
 
+/// At 60 pictures a second, what is there on every second picture flashes though a look at 30 a
+/// second always meets it dark or always lit.
+#[test]
+fn a_60_fps_film_is_checked_for_flashing_on_every_picture() {
+    let found = |fps: u32, blink: u32| {
+        let (mut doc, mut scene) = make_doc_and_scene(1.2);
+        doc.fps = Some(FrameRate { num: fps, den: 1 });
+        let mut card = create_layer(LayerType::Rectangle);
+        card.id = "card".to_string();
+        (card.width, card.height) = (1920.0, 1080.0);
+        card.fill = Paint::solid("#ffffff");
+        // On for one picture of 1/60 s, `blink` pictures apart.
+        let on = |picture: u32| picture % blink == 1;
+        card.animations = (0..72)
+            .filter(|&picture| on(picture) != on(picture + 1))
+            .map(|picture| {
+                let at = f64::from(picture + 1) / 60.0;
+                let (from, to) = if on(picture) { (1.0, 0.0) } else { (0.0, 1.0) };
+                let name = format!("turn_{picture}");
+                make_timed_anim(&name, "opacity", from, to, at - 0.002, at - 0.001, "linear")
+            })
+            .collect();
+        scene.layers = vec![card];
+        doc.scenes = vec![scene.clone()];
+        let pictures = FnFrameProvider {
+            func: move |_sid, t: f64, w, h| {
+                let lit = on((t * 60.0 + 0.01).floor() as u32);
+                let level = if lit { 250 } else { 5 };
+                Ok(solid_frame(w, h, level, level, level, 255))
+            },
+        };
+        let mut ctx = CheckContext::new().with_frame_provider(&pictures);
+        ctx.output_fps = f64::from(fps);
+        let options = CheckOptions {
+            codes: Some(vec!["flashing".to_string()]),
+            ..CheckOptions::full()
+        };
+        let report = check_scene(&doc, &scene, &options, &ctx).unwrap();
+        let errors = (report.findings.iter()).filter(|f| f.severity == Severity::Error);
+        errors.map(|f| f.message.clone()).collect::<Vec<_>>()
+    };
+    for blink in [2, 12] {
+        let told = found(60, blink);
+        assert!(
+            matches!(told.as_slice(), [one] if one.contains("The picture flashes")),
+            "every {blink} pictures: {told:?}"
+        );
+    }
+    // 2 a second is allowed.
+    assert_eq!(found(60, 30), Vec::<String>::new());
+}
+
 #[test]
 fn a_count_is_read_by_its_last_number_and_words_stay_in_their_shot() {
     let (mut doc, scene) = make_doc_and_scene(6.0);

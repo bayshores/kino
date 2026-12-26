@@ -7,6 +7,7 @@ pub mod check_view;
 mod clip_flicker;
 mod counting;
 mod drawn_cuts;
+mod every_picture;
 mod flashing;
 pub mod flow;
 mod kept_pictures;

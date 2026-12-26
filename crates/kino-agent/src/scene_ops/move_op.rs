@@ -1110,8 +1110,11 @@ fn saved_video_dimensions(
     (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
 }
 
+/// One FFmpeg at a time reads a picture here.
+static ONE_PICTURE: Mutex<()> = Mutex::new(());
+
 /// Decodes one small raw RGBA frame directly from a video file at `source_time` (no PNG
-/// encode-then-decode), serialized so FFmpeg never runs in parallel, selecting `libvpx-vp9` or
+/// encode-then-decode), one at a time, selecting `libvpx-vp9` or
 /// `libvpx` before `-i` for alpha WebM cutouts so FFmpeg preserves transparency, and failing
 /// closed on 4K or unprobed clips.
 fn decode_small_video_frame(
@@ -1122,7 +1125,7 @@ fn decode_small_video_frame(
     target_edge: u32,
     fit_long_edge: bool,
 ) -> Option<image::RgbaImage> {
-    let _guard = crate::review::SHOT_DETECT_LOCK
+    let _guard = ONE_PICTURE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let ffmpeg = FfmpegPipeConfig::default();
