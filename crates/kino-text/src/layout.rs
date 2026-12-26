@@ -322,12 +322,12 @@ fn shape_face_run(run: &ItemizedRun) -> Result<ShapedRunInternal, TextError> {
                 outline = extract_glyph_outline_unscaled(&skrifa_font, gid16, loc)
                     .unwrap_or_else(|_| crate::outline::GlyphOutline::empty());
                 if gid16 == 0 || outline.is_empty() {
-                    // Check if it's a spacer glyph substituted for a ligature (non-zero gid differing from cmap).
+                    // A blank glyph the font put beside a ligature is a spacer: it is not the own
+                    // glyph of any character it stands for (one in code fonts, two or more in Khmer).
+                    let charmap = skrifa_font.charmap();
                     let is_spacer = gid16 != 0
-                        && source_slice.chars().count() == 1
-                        && source_slice.chars().next().is_some_and(|ch| {
-                            skrifa_font
-                                .charmap()
+                        && source_slice.chars().all(|ch| {
+                            charmap
                                 .map(ch)
                                 .is_none_or(|mapped| mapped.to_u32() as u16 != gid16)
                         });

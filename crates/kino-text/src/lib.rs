@@ -872,6 +872,46 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
+    fn a_blank_glyph_beside_a_khmer_ligature_is_not_missing() {
+        // The font draws both letters of "\u{1780}\u{17B6}" as one ligature, then a blank glyph for its width.
+        let mut reg = FontRegistry::new();
+        reg.register_file(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/test-fixtures/fonts/battambang-khmer-subset.ttf"
+            ),
+            FontRegistrationMetadata {
+                family: Some("Khmer".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("load the Khmer test font");
+        let shape = |text: &str| {
+            let input = TextLayoutInput {
+                text: text.to_string(),
+                font: FontSpec {
+                    family: "Khmer".to_string(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            layout_text(&input, &reg).unwrap().lines[0].glyphs.clone()
+        };
+
+        let word = shape("\u{1780}\u{17B6}");
+        assert!(word.iter().all(|glyph| !glyph.missing));
+        assert_eq!(word.len(), 2);
+        assert!(!word[0].outline.is_empty() && word[1].outline.is_empty());
+        assert!(
+            word[1].advance > 0.0,
+            "the blank keeps the ligature's width"
+        );
+
+        // A letter the font does not have is still a box.
+        assert!(shape("\u{1782}").iter().any(|glyph| glyph.missing));
+    }
+
+    #[test]
     fn color_glyph_svg_gzip_and_sanitization() {
         let valid_svg = r##"<svg xmlns="http://www.w3.org/2000/svg">
             <defs>

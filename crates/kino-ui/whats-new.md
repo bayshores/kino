@@ -32,6 +32,7 @@ A note you send while the team works reaches every agent right away.
 
 ![team 1072 394 350](whats-new/2026-12-23-team.jpg)
 
+- Khmer and Hindi text no longer shows empty boxes.
 - kino warns you if a video could set off a seizure.
 - Song cuts land on the first beat of a bar.
 - A no to a song or sound stays in that video.
