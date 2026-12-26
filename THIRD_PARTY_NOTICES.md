@@ -147,4 +147,6 @@ All bundled and built-in catalog fonts are licensed under the **SIL Open Font Li
 - **Test fixtures** (not shipped in the Mac app): Rive animation fixture (MIT,
   [assets/test-fixtures/rive/SOURCES.md](assets/test-fixtures/rive/SOURCES.md)) and Noto Sans Hebrew
   test font (SIL OFL-1.1,
-  [assets/test-fixtures/fonts/noto-sans-hebrew-LICENSE.txt](assets/test-fixtures/fonts/noto-sans-hebrew-LICENSE.txt)).
+  [assets/test-fixtures/fonts/noto-sans-hebrew-LICENSE.txt](assets/test-fixtures/fonts/noto-sans-hebrew-LICENSE.txt)) and a
+  few Khmer letters of Battambang (`assets/test-fixtures/fonts/battambang-khmer-subset.ttf`,
+  Copyright (c) 2013 Danh Hong, Apache-2.0, cut down from version 2.00).
