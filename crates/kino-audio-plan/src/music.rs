@@ -1,13 +1,11 @@
 //! Music fitting (`fit_music`), music section/key/join mapping (`musicMap`), song event
-//! snapping & ring endings (`songEvents`), song editing moves (`song_move`), and limiter
-//! peak trimming (`peakTrim`).
+//! snapping & ring endings (`songEvents`) and song editing moves (`song_move`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::f64::consts::PI;
 
 use kino_anim::{
-    MediaPlaybackRange, animates_speed, animates_volume, constant_speed, enabled_animations,
-    is_remapped, is_reversed, media_playback_range, media_scene_time, media_sound_time, volume_at,
+    MediaPlaybackRange, animates_speed, constant_speed, is_remapped, is_reversed,
+    media_playback_range, media_scene_time, media_sound_time, volume_at,
 };
 use kino_schema::{
     Animation, AudioFxRack, Cue, CueKind, DelayFx, Document, Layer, LayerType, MediaPitch, Rhythm,
@@ -19,10 +17,10 @@ use serde_json::{Value, json};
 use crate::AudioPlanError;
 use crate::beats::{BeatAnalysis, CONFIDENT, SongSection, bar_grid, bar_index_at, bar_of};
 use crate::common::{
-    RemoveCuesFilter, TAIL_FADE, anim_duration, anim_touches_volume, audible_ranges, churn_run,
-    fit_music_head, is_effect, is_music_layer, layer_enabled, make_cue, make_lowpass_anim,
-    make_speed_anim, make_volume_anim, median_f64, new_id, round1, round2, round3, set_anim_id,
-    set_fit_music_head, shown_with_groups, split_media_layer_in_place, with_cues,
+    RemoveCuesFilter, TAIL_FADE, anim_duration, anim_touches_volume, audible_ranges,
+    fit_music_head, is_effect, layer_enabled, make_cue, make_lowpass_anim, make_speed_anim,
+    make_volume_anim, median_f64, new_id, round1, round2, round3, set_anim_id, set_fit_music_head,
+    shown_with_groups, split_media_layer_in_place, with_cues,
 };
 use crate::mix::{BarLineMark, FIT_NAME_IN, FIT_NAME_OUT, kept_lines_of};
 
@@ -114,20 +112,6 @@ const FAST_CUTS: usize = 2;
 const CALM_CUTS: usize = 1;
 const DROP_WEIGHT: f64 = 0.6;
 pub const MAX_PASS_MOVES: usize = 4;
-
-// Peak trim constants
-pub const PEAK_NAME_DOWN: &str = "Peak down";
-pub const PEAK_NAME_HOLD: &str = "Peak hold";
-pub const PEAK_NAME_UP: &str = "Peak up";
-pub const PEAK_RAMP: f64 = 0.05;
-const WHOLE_MARGIN: f64 = 0.3;
-const PEAK_STEP: f64 = 0.01;
-const FOLLOW_REACH: f64 = 10.0;
-const FOLLOW_PIECES: usize = 40;
-const MOST_SHARE: f64 = 0.5;
-const MIN_CAUSE_FACTOR: f64 = 0.3;
-/// The most a sound effect gives way before the music under it is turned down too.
-const EFFECT_GIVES: f64 = 0.5;
 
 // ---------------------------------------------------------------- Data structures
 
@@ -2270,6 +2254,182 @@ fn trim_scene_end(document: &mut Document, scene_idx: usize, song_ids: &HashSet<
     }
 }
 
+/// The song's layers for `pieces`: `head` for the first, then the layers an earlier fit made
+/// (`old`) before new ones.
+fn fitted_layers(head: &Layer, old: &[Layer], pieces: &[FitMusicPiece]) -> Vec<Layer> {
+    let non_head_old: Vec<&Layer> = old.iter().filter(|l| l.id != head.id).collect();
+    let total_pieces = pieces.len();
+    let volume = head.volume;
+    pieces
+        .iter()
+        .enumerate()
+        .map(|(number, piece)| {
+            let mut copy = head.clone();
+            copy.id = if number == 0 {
+                head.id.clone()
+            } else {
+                non_head_old
+                    .get(number - 1)
+                    .map(|l| l.id.clone())
+                    .unwrap_or_else(new_id)
+            };
+            copy.name = if number == 0 {
+                head.name.clone()
+            } else {
+                format!("{}-{}", head.name, number + 1)
+            };
+            if number == 0 {
+                set_fit_music_head(&mut copy, None);
+            } else {
+                set_fit_music_head(&mut copy, Some(&head.id));
+            }
+            copy.media_start = piece.at;
+            copy.media_offset = piece.from;
+            copy.media_duration = round3(piece.to - piece.from);
+            copy.playback_windows.clear();
+            let stop = round3(piece.at + copy.media_duration);
+            let mut anims: Vec<Animation> = copy
+                .animations
+                .into_iter()
+                .filter(|a| !anim_touches_volume(a))
+                .map(|mut a| {
+                    if number > 0 {
+                        set_anim_id(&mut a, new_id());
+                    }
+                    a
+                })
+                .collect();
+            if piece.fade_in > 0.0 {
+                anims.push(make_volume_anim(
+                    FIT_NAME_IN,
+                    piece.at,
+                    piece.fade_in,
+                    "linear",
+                    0.0,
+                    volume,
+                ));
+            }
+            if piece.fade_out > 0.0 {
+                let ease = piece
+                    .fade_ease
+                    .as_deref()
+                    .unwrap_or(if number + 1 == total_pieces {
+                        "ease-in"
+                    } else {
+                        "linear"
+                    });
+                anims.push(make_volume_anim(
+                    FIT_NAME_OUT,
+                    round3(stop - piece.fade_out),
+                    piece.fade_out,
+                    ease,
+                    volume,
+                    0.0,
+                ));
+            }
+            copy.animations = anims;
+            copy
+        })
+        .collect()
+}
+
+/// What `check` would say against the cuts of `plan`: the first bad join and its defects.
+fn plan_defects(
+    plan: &FitMusicPlan,
+    head: &Layer,
+    end: f64,
+    maps: &HashMap<String, MusicMap>,
+) -> Option<(SongJoin, Vec<JoinDefect>)> {
+    let mut scene = kino_schema::create_scene();
+    scene.duration = plan
+        .close
+        .as_ref()
+        .filter(|close| close.taken)
+        .map_or(end, |close| close.end);
+    scene.layers = fitted_layers(head, &[], &plan.pieces);
+    song_joins(&scene, maps).into_iter().find_map(|join| {
+        let defects = join_defects(&join);
+        (!defects.is_empty()).then_some((join, defects))
+    })
+}
+
+/// `plan`, or the same kind of plan from another strong drop when `check` would refuse a cut of
+/// `plan` and none of the other's. Its note says which drop was taken, or, when no drop passes,
+/// what `check` will say and the nearest payoff that passes.
+fn plan_that_passes(
+    plan: FitMusicPlan,
+    input: &FitMusicPlanInput,
+    head: &Layer,
+    maps: &HashMap<String, MusicMap>,
+) -> FitMusicPlan {
+    let Some((join, defects)) = plan_defects(&plan, head, input.end, maps) else {
+        return plan;
+    };
+    let said: Vec<String> = defects.iter().map(ToString::to_string).collect();
+    let said = format!("the cut at {} s ({})", join.at, said.join(", "));
+    let passes = |changed: FitMusicPlanInput| {
+        let other = plan_fit_music(&changed).ok()?;
+        let late = other.pieces[0].at > plan.pieces[0].at + CUT_SLACK;
+        (!late && plan_defects(&other, head, input.end, maps).is_none()).then_some(other)
+    };
+
+    // A drop the agent named, or one on a pinned shot, is its choice.
+    if input.drop.is_none() && !input.pinned {
+        let mut drops: Vec<(f64, f64)> = input
+            .sections
+            .iter()
+            .filter(|part| part.kind == "drop" && part.at.is_finite())
+            .map(|part| (part.at, part.weight.unwrap_or(0.0)))
+            .filter(|(_, weight)| *weight >= STRONG_WEIGHT)
+            .collect();
+        drops.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (at, _) in drops {
+            let mut changed = input.clone();
+            changed.drop = Some(at);
+            if let Some(mut other) = passes(changed) {
+                other
+                    .notes
+                    .retain(|note| !note.contains("lands exactly on the payoff"));
+                other.notes.push(format!(
+                    "drop {} s of the song lands on the payoff: check refuses {said} of the first choice",
+                    round3(at)
+                ));
+                return other;
+            }
+        }
+    }
+
+    // The end stands still, so a later payoff moves the song back by as much.
+    let edge = join.left.as_ref().and_then(|left| {
+        let nearest = left.nearest.as_ref()?;
+        Some(left.t - nearest.t)
+    });
+    let phrase = GROUP_BARS as f64 * input.bar;
+    let payoff = edge.filter(|_| join.kind == "out").and_then(|edge| {
+        [0.0, 1.0, -1.0, 2.0, -2.0]
+            .map(|phrases| round2(input.payoff + edge + phrases * phrase))
+            .into_iter()
+            .filter(|&at| at >= input.bar && at + 1.0 <= input.end)
+            .filter(|&at| input.turn.is_none_or(|turn| turn < at))
+            .find(|&at| {
+                let mut changed = input.clone();
+                changed.payoff = at;
+                passes(changed).is_some()
+            })
+    });
+    let mut plan = plan;
+    plan.notes.push(match payoff {
+        Some(at) => format!(
+            "check will refuse {said} (song_join_defect): payoff {at} s passes, no strong drop does at {} s",
+            input.payoff
+        ),
+        None => format!(
+            "check will refuse {said} (song_join_defect), and no strong drop or near payoff passes: another plan or song, or waive_check when it sounds right"
+        ),
+    });
+    plan
+}
+
 /// Apply `fit_music` to `document` in place.
 pub fn apply_fit_music(
     document: &mut Document,
@@ -2386,7 +2546,11 @@ pub fn apply_fit_music(
         floor: floor_time,
         fps,
     };
-    let plan = plan_fit_music(&plan_input)?;
+    let mut plan = plan_fit_music(&plan_input)?;
+    if let Some(map) = build_music_map(&op.shape, &layer.name) {
+        let maps = HashMap::from([(layer.src.clone(), map)]);
+        plan = plan_that_passes(plan, &plan_input, &layer, &maps);
+    }
     if plan.close.as_ref().is_some_and(|c| c.taken) {
         trim_scene_end(
             document,
@@ -2402,87 +2566,14 @@ pub fn apply_fit_music(
         .cloned()
         .unwrap_or(layer);
     let base = head.name.clone();
-    let volume = head.volume;
     let dropped_vol_anims = old.iter().any(|l| {
         l.animations
             .iter()
             .any(|a| anim_touches_volume(a) && a.name() != FIT_NAME_IN && a.name() != FIT_NAME_OUT)
     });
-    let non_head_old: Vec<&Layer> = old.iter().filter(|l| l.id != head.id).collect();
     let total_pieces = plan.pieces.len();
 
-    let made: Vec<Layer> = plan
-        .pieces
-        .iter()
-        .enumerate()
-        .map(|(number, piece)| {
-            let mut copy = head.clone();
-            copy.id = if number == 0 {
-                head.id.clone()
-            } else {
-                non_head_old
-                    .get(number - 1)
-                    .map(|l| l.id.clone())
-                    .unwrap_or_else(new_id)
-            };
-            copy.name = if number == 0 {
-                base.clone()
-            } else {
-                format!("{base}-{}", number + 1)
-            };
-            if number == 0 {
-                set_fit_music_head(&mut copy, None);
-            } else {
-                set_fit_music_head(&mut copy, Some(&head.id));
-            }
-            copy.media_start = piece.at;
-            copy.media_offset = piece.from;
-            copy.media_duration = round3(piece.to - piece.from);
-            copy.playback_windows.clear();
-            let stop = round3(piece.at + copy.media_duration);
-            let mut anims: Vec<Animation> = copy
-                .animations
-                .into_iter()
-                .filter(|a| !anim_touches_volume(a))
-                .map(|mut a| {
-                    if number > 0 {
-                        set_anim_id(&mut a, new_id());
-                    }
-                    a
-                })
-                .collect();
-            if piece.fade_in > 0.0 {
-                anims.push(make_volume_anim(
-                    FIT_NAME_IN,
-                    piece.at,
-                    piece.fade_in,
-                    "linear",
-                    0.0,
-                    volume,
-                ));
-            }
-            if piece.fade_out > 0.0 {
-                let ease = piece
-                    .fade_ease
-                    .as_deref()
-                    .unwrap_or(if number + 1 == total_pieces {
-                        "ease-in"
-                    } else {
-                        "linear"
-                    });
-                anims.push(make_volume_anim(
-                    FIT_NAME_OUT,
-                    round3(stop - piece.fade_out),
-                    piece.fade_out,
-                    ease,
-                    volume,
-                    0.0,
-                ));
-            }
-            copy.animations = anims;
-            copy
-        })
-        .collect();
+    let made = fitted_layers(&head, &old, &plan.pieces);
 
     let insert_at = document.scenes[scene_idx]
         .layers
@@ -3687,6 +3778,54 @@ pub fn song_joins(scene: &Scene, maps: &HashMap<String, MusicMap>) -> Vec<SongJo
     }
 
     joins
+}
+
+/// What is wrong with one cut of a song: what `check`'s `song_join_defect` says, and what
+/// `fit_music` looks for before it answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinDefect {
+    CutsSungLine,
+    ExitsOffPhrase,
+    EntersOffPhrase,
+    EnergyJump,
+    KeyClash,
+    HardSplice,
+}
+
+impl std::fmt::Display for JoinDefect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::CutsSungLine => "cuts through a sung vocal line",
+            Self::ExitsOffPhrase => "exits off-phrase / mid-bar",
+            Self::EntersOffPhrase => "enters off-phrase / mid-bar",
+            Self::EnergyJump => "jarring energy jump",
+            Self::KeyClash => "musical key / harmonic clash",
+            Self::HardSplice => "un-faded hard splice click",
+        })
+    }
+}
+
+/// The defects of one join. A song's first entry (nothing plays before it) has none.
+pub fn join_defects(join: &SongJoin) -> Vec<JoinDefect> {
+    let Some(left) = &join.left else {
+        return Vec::new();
+    };
+    let enters_off = join.right.as_ref().is_some_and(|right| right.edge == 0);
+    let clash = join.key_distance.is_some_and(|k| k >= 3) || join.chroma.is_some_and(|c| c < 0.55);
+    [
+        (left.sung, JoinDefect::CutsSungLine),
+        (left.edge == 0, JoinDefect::ExitsOffPhrase),
+        (enters_off, JoinDefect::EntersOffPhrase),
+        (
+            join.step.is_some_and(|step| step.abs() >= 18),
+            JoinDefect::EnergyJump,
+        ),
+        (clash, JoinDefect::KeyClash),
+        (join.click.risk == "high", JoinDefect::HardSplice),
+    ]
+    .into_iter()
+    .filter_map(|(found, defect)| found.then_some(defect))
+    .collect()
 }
 
 /// Format join list as text (`joinsText`).
@@ -6086,569 +6225,4 @@ pub fn apply_song_move_operation(
     let mut done = apply_song_moves(document, &exec_op)?;
     done.summary = format!("song moves: {}", done.summary);
     Ok(done)
-}
-
-// ---------------------------------------------------------------- Peak trim
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PeakPlayingClip {
-    pub layer_id: String,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub peak_dbfs: Option<f64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PeakPlace {
-    pub at: f64,
-    pub from: f64,
-    pub to: f64,
-    pub factor: f64,
-    #[serde(default)]
-    pub over_db: f64,
-    #[serde(default)]
-    pub peak_dbtp: Option<f64>,
-    #[serde(default)]
-    pub rest_dbfs: Vec<Option<f64>>,
-    #[serde(default)]
-    pub playing: Vec<PeakPlayingClip>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PeakTrimLayerSummary {
-    pub name: String,
-    pub factor: f64,
-    #[serde(default)]
-    pub whole: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PeakTrimPlaceSummary {
-    pub at: f64,
-    pub from: f64,
-    pub to: f64,
-    pub peak_dbtp: Option<f64>,
-    pub layers: Vec<PeakTrimLayerSummary>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PeakTrimsResult {
-    pub ops: Vec<Value>,
-    pub fixed: Vec<String>,
-    pub dropped: Vec<String>,
-    pub trimmed: Vec<PeakTrimPlaceSummary>,
-}
-
-fn linear_from_db(db: f64) -> f64 {
-    10f64.powf(db / 20.0)
-}
-
-fn dip_gain(places: &[(f64, f64, f64)], time: f64) -> f64 {
-    let down = places
-        .iter()
-        .map(|&(from, _, factor)| {
-            if time >= from {
-                factor
-            } else if time <= from - PEAK_RAMP {
-                1.0
-            } else {
-                1.0 - (1.0 - factor) * (time - from + PEAK_RAMP) / PEAK_RAMP
-            }
-        })
-        .fold(f64::INFINITY, f64::min);
-    let up = places
-        .iter()
-        .map(|&(_, to, factor)| {
-            if time <= to {
-                factor
-            } else if time >= to + PEAK_RAMP {
-                1.0
-            } else {
-                factor + (1.0 - factor) * (time - to) / PEAK_RAMP
-            }
-        })
-        .fold(f64::INFINITY, f64::min);
-    down.max(up)
-}
-
-fn piece_at(a: f64, b: f64, share: f64) -> f64 {
-    if (a - b).abs() < 1e-12 {
-        a
-    } else if a == 0.0 {
-        b * (share * PI / 2.0).sin()
-    } else if b == 0.0 {
-        a * (share * PI / 2.0).cos()
-    } else {
-        a + (b - a) * share
-    }
-}
-
-/// Build piecewise linear Volume animations following `layer`'s moving volume curve times `dip_gain` (`followDip`).
-pub fn follow_dip(
-    layer: &Layer,
-    places: &[(f64, f64, f64)],
-    duration: f64,
-) -> Option<Vec<Animation>> {
-    if places.is_empty() {
-        return None;
-    }
-    let first = places.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
-    let last = places.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
-    let start = round3((first - PEAK_RAMP).max(0.0));
-    let ramp_end = duration.min(last + PEAK_RAMP);
-    let moves: Vec<Animation> = enabled_animations(&layer.animations)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(anim_touches_volume)
-        .collect();
-    let busy = |time: f64| {
-        moves
-            .iter()
-            .any(|a| a.start() < time - 1e-6 && a.start() + anim_duration(a) > time + 1e-6)
-    };
-    let mut end = ramp_end;
-    while end < duration && busy(end) && end <= ramp_end + FOLLOW_REACH {
-        end = round3(end + PEAK_STEP);
-    }
-    if busy(end) && end < duration {
-        return None;
-    }
-    end = round3(end);
-
-    let gain = |time: f64| {
-        if time <= start || time >= ramp_end {
-            1.0
-        } else {
-            dip_gain(places, time)
-        }
-    };
-    let target = |time: f64| volume_at(layer, time) * gain(time);
-
-    let mut knots: Vec<f64> = vec![start, round3(ramp_end), end];
-    for &(pf, pt, _) in places {
-        for t in [pf - PEAK_RAMP, pf, pt, pt + PEAK_RAMP] {
-            if t > start && t < end {
-                knots.push(round3(t));
-            }
-        }
-    }
-    let mut t = start;
-    while t < end {
-        knots.push(round3(t));
-        t += PEAK_STEP;
-    }
-    let mut move_starts = Vec::new();
-    for a in &moves {
-        let ae = a.start() + anim_duration(a);
-        if ae > start && ae < end {
-            knots.push(round3(ae));
-        }
-        if a.start() > start && a.start() < end {
-            move_starts.push(a.start());
-            knots.push(a.start());
-        }
-    }
-    knots.retain(|&k| k >= start && k <= end);
-    knots.sort_by(|a, b| a.total_cmp(b));
-    knots.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
-    if knots.len() < 2 {
-        return None;
-    }
-
-    let is_move_start = |x: f64| move_starts.iter().any(|&ms| (ms - x).abs() < 1e-9);
-    let mut kept = vec![knots[0]];
-    for idx in 1..knots.len() - 1 {
-        let from = *kept.last().unwrap();
-        let next = knots[idx + 1];
-        let a = round3(target(from));
-        let b = round3(target(next));
-        let from_idx = knots
-            .iter()
-            .position(|&k| (k - from).abs() < 1e-9)
-            .unwrap_or(0);
-        let fits = knots[from_idx + 1..=idx + 1].iter().all(|&tk| {
-            let tg = target(tk);
-            (piece_at(a, b, (tk - from) / (next - from)) - tg).abs() <= 0.001 + 0.02 * tg
-        });
-        if !fits || is_move_start(knots[idx]) {
-            kept.push(knots[idx]);
-        }
-    }
-    kept.push(*knots.last().unwrap());
-    if kept.len() - 1 > FOLLOW_PIECES {
-        return None;
-    }
-
-    let mut pieces = Vec::new();
-    for pair in kept.windows(2) {
-        let (from, to) = (pair[0], pair[1]);
-        let name = if to <= first + 1e-6 {
-            PEAK_NAME_DOWN
-        } else if from >= last - 1e-6 {
-            PEAK_NAME_UP
-        } else {
-            PEAK_NAME_HOLD
-        };
-        pieces.push(make_volume_anim(
-            name,
-            from,
-            (to - from).max(0.001),
-            "linear",
-            round3(target(from)),
-            round3(target(to)),
-        ));
-    }
-
-    let mut check_layer = layer.clone();
-    check_layer.animations.extend(pieces.clone());
-    let mut ct = start;
-    let check_end = duration.min(end + 0.2);
-    while ct <= check_end {
-        let tg = target(ct);
-        if (volume_at(&check_layer, ct) - tg).abs() > 0.003 + 0.03 * tg {
-            return None;
-        }
-        ct += PEAK_STEP;
-    }
-    Some(pieces)
-}
-
-fn is_steady(layer: &Layer, start: f64, end: f64, level: f64) -> bool {
-    let mut t = start;
-    while t <= end + 1e-9 {
-        if (volume_at(layer, t) - level).abs() > 0.001 + 0.005 * level {
-            return false;
-        }
-        t += PEAK_STEP;
-    }
-    true
-}
-
-/// Build a `PEAK_RAMP` dip on `layer` over `[from, to]` by `factor`.
-pub fn dip_at(
-    layer: &Layer,
-    from: f64,
-    to: f64,
-    factor: f64,
-    duration: f64,
-) -> Option<Vec<Animation>> {
-    let start = round3((from - PEAK_RAMP).max(0.0));
-    let end = round3(duration.min(to + PEAK_RAMP));
-    let level = volume_at(layer, start);
-    if (level.is_nan() || level <= 0.0)
-        && volume_at(layer, from).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
-        && volume_at(layer, to).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
-    {
-        return Some(Vec::new());
-    }
-    if level > 0.0 && is_steady(layer, start, end, level) {
-        let low = round3(level * factor);
-        let high = round3(level);
-        let mut dip = vec![make_volume_anim(
-            PEAK_NAME_DOWN,
-            start,
-            (from - start).max(0.001),
-            "smooth",
-            high,
-            low,
-        )];
-        if to < duration - 0.001 {
-            dip.push(make_volume_anim(
-                PEAK_NAME_UP,
-                to,
-                (end - to).max(0.001),
-                "smooth",
-                low,
-                high,
-            ));
-        }
-        let mut dipped = layer.clone();
-        dipped.animations.extend(dip.clone());
-        if (volume_at(&dipped, (from + to) / 2.0) - low).abs() <= 0.002
-            && (end >= duration - 0.001
-                || (volume_at(&dipped, end + PEAK_STEP) - volume_at(layer, end + PEAK_STEP)).abs()
-                    <= 0.002)
-        {
-            return Some(dip);
-        }
-    }
-    follow_dip(layer, &[(from, to, factor)], duration)
-}
-
-/// Identify which playing layers cause a peak and each layer's required attenuation (`peakCauses`).
-pub fn peak_causes(place: &PeakPlace) -> Option<BTreeMap<String, f64>> {
-    let peak_dbtp = place.peak_dbtp.filter(|v| v.is_finite())?;
-    let mut own: HashMap<&str, f64> = HashMap::new();
-    for clip in &place.playing {
-        if !clip.layer_id.is_empty() && !own.contains_key(clip.layer_id.as_str()) {
-            let pk = clip.peak_dbfs.filter(|v| v.is_finite())?;
-            own.insert(clip.layer_id.as_str(), pk);
-        }
-    }
-    if own.len() < 2 {
-        return None;
-    }
-    let mix = linear_from_db(peak_dbtp);
-    let target = mix * place.factor;
-    let mut sorted: Vec<(&str, f64)> = own.into_iter().collect();
-    sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
-
-    for count in 1..sorted.len() {
-        let measured = if count == sorted.len() - 1 {
-            Some(Some(sorted.last().unwrap().1))
-        } else {
-            place.rest_dbfs.get(count - 1).copied()
-        };
-        let mut factor = match measured {
-            Some(opt_db) => {
-                let rest = opt_db.map(linear_from_db).unwrap_or(0.0);
-                if (mix - rest).is_nan() || mix - rest <= 0.0 {
-                    continue;
-                }
-                (target - rest) / (mix - rest)
-            }
-            None => {
-                let cut: f64 = sorted[..count]
-                    .iter()
-                    .map(|&(_, pk)| linear_from_db(pk))
-                    .sum();
-                let rest: f64 = sorted[count..]
-                    .iter()
-                    .map(|&(_, pk)| linear_from_db(pk))
-                    .sum();
-                (target - rest) / cut
-            }
-        };
-        factor = (100.0 * factor).floor() / 100.0;
-        if factor >= MIN_CAUSE_FACTOR {
-            return Some(
-                sorted[..count]
-                    .iter()
-                    .map(|&(id, _)| (id.to_string(), factor.min(1.0)))
-                    .collect(),
-            );
-        }
-    }
-    None
-}
-
-/// The turn-downs that keep the music: the sound effects over it give way first, and the music
-/// takes only what is left. `None` when no effect plays over music there.
-fn effects_give_way(scene: &Scene, place: &PeakPlace) -> Option<BTreeMap<String, f64>> {
-    let layer_of = |id: &str| scene.layers.iter().find(|l| l.id == id);
-    let mix = linear_from_db(place.peak_dbtp.filter(|v| v.is_finite())?);
-    let (mut effects, mut music, mut others) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
-    for clip in &place.playing {
-        let layer = layer_of(&clip.layer_id)?;
-        let peak = linear_from_db(clip.peak_dbfs.filter(|v| v.is_finite())?);
-        if is_effect(layer) {
-            effects.insert(clip.layer_id.clone(), peak);
-        } else if is_music_layer(layer, scene, None, false) {
-            music.insert(clip.layer_id.clone(), peak);
-        } else {
-            others.insert(clip.layer_id.clone(), peak);
-        }
-    }
-    if effects.is_empty() || music.is_empty() {
-        return None;
-    }
-    let bed: f64 = music.values().sum();
-    let rest = bed + others.values().sum::<f64>();
-    // What the effects add to this peak: their peaks rarely fall on the music's own.
-    let added = mix - rest;
-    if added <= 0.0 {
-        return None;
-    }
-    let target = mix * place.factor;
-    let down = |factor: f64| (100.0 * factor).floor() / 100.0;
-    let all = |ids: &BTreeMap<String, f64>, factor: f64| -> BTreeMap<String, f64> {
-        ids.keys().map(|id| (id.clone(), factor)).collect()
-    };
-    let alone = down((target - rest) / added);
-    if alone >= EFFECT_GIVES {
-        return Some(all(&effects, alone));
-    }
-    let left = down((target - EFFECT_GIVES * added - (rest - bed)) / bed);
-    (left >= MIN_CAUSE_FACTOR).then(|| {
-        let mut turned = all(&effects, EFFECT_GIVES);
-        if left < 1.0 {
-            turned.extend(all(&music, left));
-        }
-        turned
-    })
-}
-
-/// Plan peak-limiting edits for `places` on `scene`.
-pub fn peak_trims(scene: &Scene, places: &[PeakPlace]) -> PeakTrimsResult {
-    let mut ops = Vec::new();
-    let mut fixed = Vec::new();
-    let mut dropped = Vec::new();
-    let mut trimmed = Vec::new();
-    let mut layers: HashMap<String, Layer> = HashMap::new();
-    let mut whole: BTreeMap<String, f64> = BTreeMap::new();
-    let mut added: BTreeMap<String, Vec<Animation>> = BTreeMap::new();
-
-    for place in places {
-        if !(place.factor > 0.0 && place.factor < 1.0) {
-            continue;
-        }
-        let causes = effects_give_way(scene, place).or_else(|| peak_causes(place));
-        let ids: Vec<String> = match &causes {
-            Some(map) => map.keys().cloned().collect(),
-            None => {
-                let mut seen = HashSet::new();
-                place
-                    .playing
-                    .iter()
-                    .filter(|c| !c.layer_id.is_empty() && seen.insert(c.layer_id.clone()))
-                    .map(|c| c.layer_id.clone())
-                    .collect()
-            }
-        };
-        let mut changed_layers: Vec<PeakTrimLayerSummary> = Vec::new();
-        let mut desc = Vec::new();
-        for id in ids {
-            let Some(original) = scene.layers.iter().find(|l| l.id == id) else {
-                continue;
-            };
-            let factor = causes
-                .as_ref()
-                .and_then(|c| c.get(&id).copied())
-                .unwrap_or(place.factor);
-            if factor.is_nan() || factor >= 1.0 {
-                continue;
-            }
-            let layer = layers.entry(id.clone()).or_insert_with(|| original.clone());
-            let spans = if layer.layer_type == LayerType::Video {
-                crate::common::audible_ranges(&scene.layers, layer, scene.duration)
-            } else {
-                media_playback_range(layer, scene.duration)
-                    .into_iter()
-                    .collect()
-            };
-            if !animates_volume(layer)
-                && !spans.is_empty()
-                && spans.iter().all(|s| {
-                    s.start >= place.from - WHOLE_MARGIN && s.end <= place.to + WHOLE_MARGIN
-                })
-            {
-                let from_vol = layer.volume;
-                layer.volume = round3(from_vol * factor);
-                whole.insert(id.clone(), layer.volume);
-                desc.push(format!("{} {}", layer.name, layer.volume));
-                changed_layers.push(PeakTrimLayerSummary {
-                    name: layer.name.clone(),
-                    factor,
-                    whole: true,
-                });
-                continue;
-            }
-            match dip_at(layer, place.from, place.to, factor, scene.duration) {
-                Some(dip) if !dip.is_empty() => {
-                    layer.animations.extend(dip.clone());
-                    added.entry(id.clone()).or_default().extend(dip);
-                    desc.push(format!("{} x{factor}", layer.name));
-                    changed_layers.push(PeakTrimLayerSummary {
-                        name: layer.name.clone(),
-                        factor,
-                        whole: false,
-                    });
-                }
-                Some(_) => {}
-                None => {
-                    let is_bed = is_music_layer(original, scene, None, false);
-                    let spans_total: f64 = spans.iter().map(|s| (s.end - s.start).max(0.0)).sum();
-                    let cover = ((place.to + PEAK_RAMP) - (place.from - PEAK_RAMP)).max(0.0);
-                    let share = if spans_total > 0.0 {
-                        (cover / spans_total).min(1.0)
-                    } else {
-                        0.0
-                    };
-                    if is_bed && share > MOST_SHARE {
-                        let from_vol = original.volume;
-                        layer.volume = round3(from_vol * factor);
-                        whole.insert(id.clone(), layer.volume);
-                        desc.push(format!("{} x{factor} whole", layer.name));
-                        changed_layers.push(PeakTrimLayerSummary {
-                            name: layer.name.clone(),
-                            factor,
-                            whole: true,
-                        });
-                    } else {
-                        dropped.push(format!(
-                            "mix {} s {}: its volume moves there (a fade or a dip): lower it by hand x{factor}",
-                            place.at, layer.name
-                        ));
-                    }
-                }
-            }
-        }
-        if !changed_layers.is_empty() {
-            fixed.push(format!(
-                "mix {} s ({}-{} s, {} dB over): {}",
-                place.at,
-                place.from,
-                place.to,
-                place.over_db,
-                desc.join(", ")
-            ));
-            trimmed.push(PeakTrimPlaceSummary {
-                at: place.at,
-                from: place.from,
-                to: place.to,
-                peak_dbtp: place.peak_dbtp,
-                layers: changed_layers,
-            });
-        }
-    }
-
-    // Check churn on modified music layers; if churn occurs, leave untouched in ops and report
-    for (id, volume) in &whole {
-        ops.push(json!({
-            "op": "update_layer",
-            "sceneId": scene.id,
-            "layerId": id,
-            "properties": { "volume": volume }
-        }));
-    }
-    for (id, anims) in &added {
-        if let (Some(orig), Some(mod_l)) =
-            (scene.layers.iter().find(|l| &l.id == id), layers.get(id))
-            && is_music_layer(orig, scene, None, false)
-            && churn_run(orig, scene).is_none()
-            && churn_run(mod_l, scene).is_some()
-        {
-            dropped.push(format!(
-                "mix {}: dips would cause volume_churn; keep level or lower whole",
-                orig.name
-            ));
-            continue;
-        }
-        for anim in anims {
-            if let Ok(mut v) = serde_json::to_value(anim) {
-                if let Some(obj) = v.as_object_mut() {
-                    obj.remove("id");
-                }
-                ops.push(json!({
-                    "op": "add_animation",
-                    "sceneId": scene.id,
-                    "layerId": id,
-                    "animation": v
-                }));
-            }
-        }
-    }
-
-    PeakTrimsResult {
-        ops,
-        fixed,
-        dropped,
-        trimmed,
-    }
 }

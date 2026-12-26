@@ -790,7 +790,7 @@ fn applied_line(fixed: &[String], rev: u64) -> String {
         named.push(format!("mix at {}", at.join(", ")));
     }
     format!(
-        "applied {count} auto {} in one edit (now rev {rev}): {}; each under fixed below; history can undo it.",
+        "applied {count} auto {} in one edit (now rev {rev}): {}; each under fixed below; history {{action:\"undo\", rev:{rev}}} takes back only this.",
         if count == 1 { "fix" } else { "fixes" },
         named.join(", ")
     )
@@ -832,7 +832,7 @@ fn mix_fix_line(
     scene: &Scene,
     before: &peaks::MixPeaks,
     after: &peaks::MixPeaks,
-    trimmed: &[kino_audio_plan::music::PeakTrimPlaceSummary],
+    trimmed: &[kino_audio_plan::peak_trim::PeakTrimPlaceSummary],
 ) -> String {
     let playing_key = |place: &peaks::LimiterPlace| -> Vec<(String, u64)> {
         place
@@ -863,7 +863,7 @@ fn mix_fix_line(
         String::new()
     } else {
         let places: Vec<_> = left.iter().map(peaks::trim_place).collect();
-        let plan = kino_audio_plan::music::peak_trims(scene, &places);
+        let plan = kino_audio_plan::peak_trim::peak_trims(scene, &places);
         let beds = crate::mix_peaks::bed_ids(svc, doc, state.brief.as_ref(), scene);
         peaks::rest_call_for(
             &left,
@@ -889,7 +889,7 @@ fn mix_line(
     let mut tail = String::new();
     if !mix.places.is_empty() && !mix.auto_clears() {
         let places: Vec<_> = mix.places.iter().map(peaks::trim_place).collect();
-        let plan = kino_audio_plan::music::peak_trims(scene, &places);
+        let plan = kino_audio_plan::peak_trim::peak_trims(scene, &places);
         let mut wholes: Vec<String> = Vec::new();
         for layer in plan.trimmed.iter().flat_map(|place| &place.layers) {
             let name: String = layer.name.chars().take(24).collect();
@@ -1620,7 +1620,7 @@ pub async fn handle_check(
     // The mix before check {fix:"auto"} turned its limiter places down, what it turned down, and
     // the line on the places before and after.
     let mut mix_before: Option<Arc<peaks::MixPeaks>> = None;
-    let mut mix_trimmed: Option<Vec<kino_audio_plan::music::PeakTrimPlaceSummary>> = None;
+    let mut mix_trimmed: Option<Vec<kino_audio_plan::peak_trim::PeakTrimPlaceSummary>> = None;
     let mut applied_mix: Option<String> = None;
     let mut applied_data: Option<Value> = None;
     if auto_fix {
@@ -1683,7 +1683,7 @@ pub async fn handle_check(
                 ));
             } else {
                 let places: Vec<_> = before.places.iter().map(peaks::trim_place).collect();
-                let trim = kino_audio_plan::music::peak_trims(scene, &places);
+                let trim = kino_audio_plan::peak_trim::peak_trims(scene, &places);
                 let touched = changed_layers(scene, &fixed_doc);
                 let on_touched = trim.ops.iter().any(|op| {
                     op.get("layerId")
@@ -2617,6 +2617,24 @@ mod tests {
             after.text
         );
         assert_eq!(after.data["counts"]["error"], json!(0), "{}", after.text);
+        // The line names the call that takes back the fixes and leaves the edit before them.
+        let rev = after.data["applied"]["rev"].as_u64().unwrap_or(3);
+        let call = format!("history {{action:\"undo\", rev:{rev}}} takes back only this");
+        assert!(after.text.contains(&call), "{}", after.text);
+        let undo = json!({ "project": pid, "action": "undo", "rev": rev });
+        svc.call(crate::types::ToolVerb::History, undo, caller.clone())
+            .await
+            .expect("undo the fixes");
+        let entry = svc
+            .store()
+            .get_project_readonly(&pid)
+            .await
+            .unwrap()
+            .unwrap();
+        let sizes: Vec<f64> = (entry.document.scenes[0].layers.iter())
+            .map(|layer| layer.font_size)
+            .collect();
+        assert_eq!(sizes, vec![18.0; 14], "the text stays, at the size it had");
         let after_next = after.next.as_deref().expect("next after");
         assert_single_json_next(after_next);
         assert!(

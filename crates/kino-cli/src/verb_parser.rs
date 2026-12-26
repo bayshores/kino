@@ -1919,9 +1919,12 @@ fn apply_verb_positionals(
         }
     }
 
-    // history restore <rev>
+    // history restore <rev>, history undo <rev>
     if verb == ToolVerb::History
-        && input.get("action").and_then(Value::as_str) == Some("restore")
+        && matches!(
+            input.get("action").and_then(Value::as_str),
+            Some("restore" | "revert" | "undo")
+        )
         && let Some(Value::String(turn)) = input.get("turn").cloned()
         && !turn.is_empty()
         && turn.bytes().all(|b| b.is_ascii_digit())

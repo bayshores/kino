@@ -6,7 +6,9 @@ use kino_schema::Layer;
 use serde_json::{Value, json};
 
 use crate::mix::keep_line_stretches;
-use crate::music::{PeakPlace, PeakPlayingClip, PeakTrimPlaceSummary, PeakTrimsResult, follow_dip};
+use crate::peak_trim::{
+    PeakPlace, PeakPlayingClip, PeakTrimPlaceSummary, PeakTrimsResult, follow_dip,
+};
 
 /// The master limiter's ceiling the mix lines name (dBFS): the one the native render limits at
 /// (`kino_audio::TRUE_PEAK_TARGET_DBTP`, the mixer's default), so the `mix:` line and the `cue:`

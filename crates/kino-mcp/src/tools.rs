@@ -933,7 +933,7 @@ pub fn default_agent_tools() -> Vec<JsonNode> {
             (
                 "description",
                 JsonNode::s(
-                    "list; revert {turn} (undoes one turn); restore {rev} (reverts to rev) or {scene} (a deleted scene).",
+                    "list; revert, or undo: {turn} (one turn) or {rev} (only that edit); restore {rev} (reverts to rev) or {scene} (a deleted scene).",
                 ),
             ),
             (
@@ -1471,16 +1471,16 @@ mod tests {
             report.instructions_chars,
             INSTRUCTIONS_CHAR_LIMIT
         );
-        // Catalog hash after `look` got its crop for pointing.
-        assert_eq!(tools_hash(&tools), "82e3476248e9c623");
+        // Catalog hash after history learned to undo one edit by its rev.
+        assert_eq!(tools_hash(&tools), "1362604329bd7ca1");
         assert!(
             report.definition_tokens <= 5_400,
             "tool list is {} tokens ({} chars), over 5,400 target",
             report.definition_tokens,
             report.definition_chars
         );
-        assert_eq!(report.definition_chars, 10_584);
-        assert_eq!(report.definition_tokens, 5_040);
+        assert_eq!(report.definition_chars, 10_613);
+        assert_eq!(report.definition_tokens, 5_054);
 
         // No em dashes (U+2014) anywhere in instructions or tool definitions.
         assert!(!AGENT_INSTRUCTIONS.contains('\u{2014}'));
