@@ -626,6 +626,41 @@ fn from_current_disabled_skip_and_resolve_initial_animations() {
     approx(mid.x, 160.0, 1e-9);
 }
 
+/// What the guide says of keys (`references/behaviors.md`): the layer's own place until the start,
+/// the first key's value from there to that key, the last one's after it.
+#[test]
+fn keys_leave_the_layer_alone_until_the_animation_starts() {
+    let mut layer = create_layer_with_id(LayerType::Rectangle, "box");
+    layer.y = 700.0;
+    let key = |t: f64, y: f64| AnimationKey {
+        t,
+        value: BTreeMap::from([("y".to_string(), json!(y))]),
+        ease: None,
+    };
+    let mut keyed = timed(
+        "keyed",
+        1.0,
+        1.0,
+        "linear",
+        BTreeMap::from([("y".to_string(), json!(100.0))]),
+        BTreeMap::from([("y".to_string(), json!(500.0))]),
+    );
+    keyed.keys = Some(vec![key(0.25, 100.0), key(0.5, 300.0), key(0.75, 500.0)]);
+    layer.animations = vec![Animation::Custom(keyed)];
+    for (time, y) in [
+        (0.0, 700.0),
+        (0.96, 700.0),
+        (1.0, 100.0),
+        (1.2, 100.0),
+        (1.5, 300.0),
+        (1.9, 500.0),
+        (3.0, 500.0),
+    ] {
+        let shown = evaluate_layer(&layer, time, &EvalContext::layer_default()).unwrap();
+        approx(shown.y, y, 1e-9);
+    }
+}
+
 #[test]
 fn motion_path_auto_orient_pin_last_and_inactive_box_styles() {
     let mut grp = create_layer_with_id(LayerType::Group, "g1");
